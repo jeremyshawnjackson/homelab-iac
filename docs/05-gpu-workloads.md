@@ -5,19 +5,19 @@ data disk is mounted and exported to the cluster as local PersistentVolumes.
 
 ## Design decisions
 
-| Decision                | Choice                                      | Why                                                                                                     |
-| ----------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| GPU node memory         | 20 GB, ballooning off                       | A 30B MoE at Q4 holds ~18.6 GB of weights against 10 GB of VRAM, so the expert blocks live in system RAM |
-| Model library location  | Local volumes on the GPU node's data disk   | Weights are a reproducible cache; a network dependency on the pod start path costs more than it returns |
-| Disk identity           | GPT partition name                          | `/dev/sdb` is whatever the kernel enumerated this boot; `by-partlabel` survives reordering and rebuilds |
-| Volume binding          | `WaitForFirstConsumer`                      | A local volume is reachable from one machine, so the bind must follow the scheduler rather than lead it |
-| Reclaim policy          | `Retain`                                    | Deleting a PVC must not delete the library                                                              |
-| Secrets in Git          | SOPS with age                               | Encrypts values and leaves structure readable, and works outside Kubernetes as well as inside it       |
-| Argo CD integration     | Config Management Plugin sidecar            | Keeps the pinned upstream manifest intact; the plugin arrives as one patch rather than a fork          |
-| Runtime namespace       | One `inference` namespace                   | A PVC is namespaced, so runtimes sharing the Hugging Face cache volume must share a namespace          |
-| Driver packages         | `nvidia-kernel-open-dkms` + `nvidia-driver-cuda` | The metapackages pull a display stack onto a headless node: 207 packages against 66               |
-| Driver and toolkit       | Ansible on the node, not the Operator       | k3s writes its own containerd configuration; two systems managing one file is the conflict to avoid    |
-| Node labels              | GPU Feature Discovery                       | `nvidia.com/` belongs to one owner, and GFD derives the labels from the hardware                       |
+| Decision               | Choice                                           | Why                                                                                                      |
+| ---------------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| GPU node memory        | 20 GB, ballooning off                            | A 30B MoE at Q4 holds ~18.6 GB of weights against 10 GB of VRAM, so the expert blocks live in system RAM |
+| Model library location | Local volumes on the GPU node's data disk        | Weights are a reproducible cache; a network dependency on the pod start path costs more than it returns  |
+| Disk identity          | GPT partition name                               | `/dev/sdb` is whatever the kernel enumerated this boot; `by-partlabel` survives reordering and rebuilds  |
+| Volume binding         | `WaitForFirstConsumer`                           | A local volume is reachable from one machine, so the bind must follow the scheduler rather than lead it  |
+| Reclaim policy         | `Retain`                                         | Deleting a PVC must not delete the library                                                               |
+| Secrets in Git         | SOPS with age                                    | Encrypts values and leaves structure readable, and works outside Kubernetes as well as inside it         |
+| Argo CD integration    | Config Management Plugin sidecar                 | Keeps the pinned upstream manifest intact; the plugin arrives as one patch rather than a fork            |
+| Runtime namespace      | One `inference` namespace                        | A PVC is namespaced, so runtimes sharing the Hugging Face cache volume must share a namespace            |
+| Driver packages        | `nvidia-kernel-open-dkms` + `nvidia-driver-cuda` | The metapackages pull a display stack onto a headless node: 207 packages against 66                      |
+| Driver and toolkit     | Ansible on the node, not the Operator            | k3s writes its own containerd configuration; two systems managing one file is the conflict to avoid      |
+| Node labels            | GPU Feature Discovery                            | `nvidia.com/` belongs to one owner, and GFD derives the labels from the hardware                         |
 
 ## 1. Node memory
 
@@ -26,11 +26,11 @@ not negotiable: VFIO pins the whole guest address space, so its memory is
 resident from boot and cannot be swapped or reclaimed under pressure. The other
 two VMs are sized around that reservation.
 
-| VM           | Memory | Notes                                            |
-| ------------ | ------ | ------------------------------------------------ |
-| `gpu-node`   | 20 GB  | Pinned by VFIO. Sized for MoE expert blocks      |
-| `k3s-server` | 6 GB   | Control plane, Argo CD, observability stack      |
-| `mgmt`       | 2 GB   | Ansible and `kubectl`, no workload               |
+| VM           | Memory | Notes                                       |
+| ------------ | ------ | ------------------------------------------- |
+| `gpu-node`   | 20 GB  | Pinned by VFIO. Sized for MoE expert blocks |
+| `k3s-server` | 6 GB   | Control plane, Argo CD, observability stack |
+| `mgmt`       | 2 GB   | Ansible and `kubectl`, no workload          |
 
 Ballooning is off everywhere, which has a consequence worth stating: QEMU's
 resident size is a high-water mark. Without a balloon driver a guest that frees
@@ -54,12 +54,12 @@ The GPU node carries a 200 GB disk on the host's SSHD, separate from the 32 GB
 OS disk on the SSD. The question this phase settles is whether the model
 library belongs there or on the NAS over NFS.
 
-| | Local disk | NFS from the NAS |
-| --- | --- | --- |
-| Sequential read | ~190 MB/s | ~110 MB/s, capped by the 1 Gb/s link |
-| Cold load, 18.6 GB model | ~100 s | ~170 s |
-| Survives node loss | No | Yes |
-| Pod start depends on | The node itself | The node and the NAS |
+|                          | Local disk      | NFS from the NAS                     |
+| ------------------------ | --------------- | ------------------------------------ |
+| Sequential read          | ~190 MB/s       | ~110 MB/s, capped by the 1 Gb/s link |
+| Cold load, 18.6 GB model | ~100 s          | ~170 s                               |
+| Survives node loss       | No              | Yes                                  |
+| Pod start depends on     | The node itself | The node and the NAS                 |
 
 The argument that usually decides this is survivability, and here it carries
 less weight than it appears to. Model weights are a reproducible cache: losing
@@ -98,10 +98,10 @@ storage. One spinning disk does not provide the parallelism for that to matter.
 Two directories on the one filesystem, each a `PersistentVolume` in the
 `model-library` StorageClass.
 
-| Volume | Path | Consumers |
-| --- | --- | --- |
-| `model-library-ollama` | `/var/lib/models/ollama` | Ollama's own blob store |
-| `model-library-huggingface` | `/var/lib/models/huggingface` | vLLM and llama.cpp |
+| Volume                      | Path                          | Consumers               |
+| --------------------------- | ----------------------------- | ----------------------- |
+| `model-library-ollama`      | `/var/lib/models/ollama`      | Ollama's own blob store |
+| `model-library-huggingface` | `/var/lib/models/huggingface` | vLLM and llama.cpp      |
 
 The split follows the distribution model rather than the runtime. Ollama serves
 models from its own registry and keeps its own layout; vLLM and llama.cpp both
@@ -130,12 +130,12 @@ a rebuild unreproducible, which is the property this repository exists to have.
 A Kubernetes `Secret` is base64, not encryption, so committing one publishes
 it. The two candidates for fixing that are Sealed Secrets and SOPS.
 
-| | SOPS with age | Sealed Secrets |
-| --- | --- | --- |
-| Reach | Kubernetes, Docker, Ansible, Terraform, a shell | Kubernetes only |
-| Running services | none, a CLI | one controller |
-| Argo CD integration | a plugin sidecar | none, a `SealedSecret` is a custom resource |
-| Key backends | age, and any of AWS KMS, Azure Key Vault, GCP KMS or Vault | its own generated keypair |
+|                     | SOPS with age                                              | Sealed Secrets                              |
+| ------------------- | ---------------------------------------------------------- | ------------------------------------------- |
+| Reach               | Kubernetes, Docker, Ansible, Terraform, a shell            | Kubernetes only                             |
+| Running services    | none, a CLI                                                | one controller                              |
+| Argo CD integration | a plugin sidecar                                           | none, a `SealedSecret` is a custom resource |
+| Key backends        | age, and any of AWS KMS, Azure Key Vault, GCP KMS or Vault | its own generated keypair                   |
 
 SOPS wins on the first and last rows. The same encrypted files and the same
 workflow survive a move to a cloud key manager, where `.sops.yaml` names a KMS
@@ -193,12 +193,12 @@ file in the repository's history permanently unreadable.
 
 Four layers, three of which this repository owns.
 
-| Layer | What it does | Owned by |
-| --- | --- | --- |
-| Driver | Binds the passed-through card, provides `libcuda` and `libnvidia-ml` | `roles/gpu_runtime` |
-| Container toolkit | Generates the CDI spec and OCI hook that inject device nodes and driver libraries into a container | `roles/gpu_runtime` |
-| containerd runtime handler | Lets a pod ask for the NVIDIA runtime | k3s, at startup |
-| GPU Operator | Device plugin, feature discovery, DCGM exporter, validator | Argo CD |
+| Layer                      | What it does                                                                                       | Owned by            |
+| -------------------------- | -------------------------------------------------------------------------------------------------- | ------------------- |
+| Driver                     | Binds the passed-through card, provides `libcuda` and `libnvidia-ml`                               | `roles/gpu_runtime` |
+| Container toolkit          | Generates the CDI spec and OCI hook that inject device nodes and driver libraries into a container | `roles/gpu_runtime` |
+| containerd runtime handler | Lets a pod ask for the NVIDIA runtime                                                              | k3s, at startup     |
+| GPU Operator               | Device plugin, feature discovery, DCGM exporter, validator                                         | Argo CD             |
 
 The third layer needs no configuration and is the reason `gpu_runtime` runs
 before `k3s_agent`. k3s scans `PATH` for `nvidia-container-runtime` when it
@@ -262,13 +262,13 @@ than merely attached.
 
 ## 5. Known gaps
 
-| Gap | Consequence | Addressed in |
-| --- | --- | --- |
-| The data disk is declared inside the VM resource | `terraform -replace` on the GPU node destroys the library. Recovery is a re-download, which is the reason the library is treated as a cache | Phase 8 |
-| Local volume capacity is not enforced | One workload can fill the disk and starve the others | Backlog |
-| The driver version cannot be pinned across time | NVIDIA keeps every `cuda-drivers` package but ships only the newest `nvidia-open`, which declares `Breaks` against earlier ones. An older driver is present in the repository and still uninstallable, so a node rebuilt later needs the pin bumped. A local package mirror is the fix | Backlog |
-| The age identity is a long-lived key in the cluster | A compromised repo server yields the key to every secret in the repository's history, rather than a scoped and revocable credential | Backlog |
-| The control node holds both the age identity and the cluster kubeconfig | One host compromise reads every secret and reaches the API server | Backlog |
+| Gap                                                                     | Consequence                                                                                                                                                                                                                                                                            | Addressed in |
+| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
+| The data disk is declared inside the VM resource                        | `terraform -replace` on the GPU node destroys the library. Recovery is a re-download, which is the reason the library is treated as a cache                                                                                                                                            | Phase 8      |
+| Local volume capacity is not enforced                                   | One workload can fill the disk and starve the others                                                                                                                                                                                                                                   | Backlog      |
+| The driver version cannot be pinned across time                         | NVIDIA keeps every `cuda-drivers` package but ships only the newest `nvidia-open`, which declares `Breaks` against earlier ones. An older driver is present in the repository and still uninstallable, so a node rebuilt later needs the pin bumped. A local package mirror is the fix | Backlog      |
+| The age identity is a long-lived key in the cluster                     | A compromised repo server yields the key to every secret in the repository's history, rather than a scoped and revocable credential                                                                                                                                                    | Backlog      |
+| The control node holds both the age identity and the cluster kubeconfig | One host compromise reads every secret and reaches the API server                                                                                                                                                                                                                      | Backlog      |
 
 ## 6. Status
 
@@ -281,8 +281,7 @@ crictl pull ollama/ollama:0.40.15
 # archive/tar: invalid tar header
 ```
 
-containerd verifies every layer against its digest, which is what turned a
-silent fault into a visible one.
+containerd verifies every layer against its digest, which is what made a previously silent fault into a visible one.
 
 A write-verify loop on the Proxmox host reproduced the corruption away from
 Kubernetes, and the same loop against tmpfs reproduced it with no block device

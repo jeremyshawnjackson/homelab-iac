@@ -1,0 +1,113 @@
+{#
+  Everything in a Jinja comment stays in the repository and is not uploaded.
+  The plug stores the rendered source in its own code space, and a reader who
+  wants the reasoning has this file; the device only needs the program.
+
+  Why the watcher runs on the plug at all. The control node is a VM on the host
+  being powered down, so everything that could watch the host's draw dies with
+  the host. The one device still powered and on the network afterwards is the
+  plug, so the watcher has to be the plug itself.
+
+  Why the meter and not a timer. Draw falling to the PSU's standby rail is
+  evidence that the shutdown finished; a fixed delay is a guess at it, and a
+  guess that expires early opens the relay on a running host, which is the one
+  thing this role exists to refuse.
+
+  Two interlocks, both failing towards "relay stays closed":
+    - Nothing is cut until the host has been seen drawing more than standby, so
+      a stray start does nothing rather than cutting a host that is merely idle.
+    - The watcher gives up after a bounded number of polls, so a host that never
+      finishes shutting down keeps its mains.
+
+  The script's `enable` stays false, so a plug that reboots for its own reasons
+  does not come back with an armed watcher.
+#}
+// lab-cut: open the relay once the host has reached standby.
+// Converged by ansible/roles/lab_power from templates/cut-on-standby.js.j2.
+// Edits made here do not survive the next power.yml run.
+
+let SWITCH = {{ shelly_switch_id }};
+let STANDBY_W = {{ shelly_standby_watts }};
+let POLL_MS = {{ (shelly_cut_poll_seconds | int) * 1000 }};
+let CONFIRMATIONS = {{ shelly_cut_confirmations }};
+let MAX_POLLS = {{ shelly_cut_max_polls }};
+
+let seenRunning = false;
+let below = 0;
+let polls = 0;
+let timer = null;
+
+// Timers are cleared when a script stops, but this one keeps running after a
+// cut so its log stays readable, so the timer is cleared by hand.
+function disarm() {
+  if (timer) {
+    Timer.clear(timer);
+    timer = null;
+  }
+}
+
+// Declared ahead of its caller: this engine does not hoist.
+function onCut(result, error_code, error_message) {
+  if (error_code !== 0) {
+    console.log("lab-cut: Switch.Set failed:", error_code, error_message);
+    return;
+  }
+  console.log("lab-cut: relay open, host isolated from mains");
+}
+
+function poll() {
+  polls = polls + 1;
+
+  // Synchronous, which keeps the whole poll out of a callback. The engine is
+  // documented to crash on callbacks nested more than two or three deep.
+  let st = Shelly.getComponentStatus("switch", SWITCH);
+  if (st === null) {
+    console.log("lab-cut: switch", SWITCH, "reports no status");
+    return;
+  }
+
+  // Someone opened the relay by hand, or an earlier run already cut it.
+  if (st.output !== true) {
+    disarm();
+    console.log("lab-cut: relay is already open, standing down");
+    return;
+  }
+
+  // Written as a failed lower bound rather than a type check: it is also false
+  // for a missing or null reading, and a poll with no reading must not count
+  // towards a cut.
+  let watts = st.apower;
+  if (!(watts >= 0)) {
+    console.log("lab-cut: no power reading, poll", polls, "does not count");
+  } else if (watts > STANDBY_W) {
+    seenRunning = true;
+    below = 0;
+  } else if (seenRunning) {
+    below = below + 1;
+  }
+
+  console.log("lab-cut: poll", polls, "of", MAX_POLLS, "-", watts, "W,", below,
+              "of", CONFIRMATIONS, "at or below", STANDBY_W, "W");
+
+  if (below >= CONFIRMATIONS) {
+    disarm();
+    console.log("lab-cut: host is on standby, opening the relay");
+    Shelly.call("Switch.Set", { id: SWITCH, on: false }, onCut);
+    return;
+  }
+
+  if (polls >= MAX_POLLS) {
+    disarm();
+    if (seenRunning) {
+      console.log("lab-cut: host still above", STANDBY_W, "W after", polls,
+                  "polls, giving up with the relay closed");
+    } else {
+      console.log("lab-cut: host was never seen above", STANDBY_W,
+                  "W, giving up with the relay closed");
+    }
+  }
+}
+
+console.log("lab-cut: armed on switch", SWITCH, "- polling every", POLL_MS,
+            "ms for", CONFIRMATIONS, "samples at or below", STANDBY_W, "W");
+timer = Timer.set(POLL_MS, true, poll);

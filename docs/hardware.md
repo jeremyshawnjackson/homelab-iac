@@ -37,7 +37,7 @@ Location: network closet next to the router. In-wall cabling elsewhere in the ho
 
 ## Power control
 
-The host has no IPMI, so a Shelly Plug US Gen4 between the wall and the PSU is the lab's only out-of-band power control. It will allow a powered-off or wedged host recoverable remotely, and it meters the whole machine at the wall, which `nvidia-smi` cannot.
+The host has no IPMI, so a Shelly Plug US Gen4 between the wall and the PSU is the lab's only out-of-band power control. It makes a powered-off or wedged host recoverable remotely, and it meters the whole machine at the wall, which `nvidia-smi` cannot.
 
 | Item     | Value                               | Notes                                                                                                        |
 | -------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -48,6 +48,8 @@ The host has no IPMI, so a Shelly Plug US Gen4 between the wall and the PSU is t
 | Cloud    | Disabled                            | Control is the device's local RPC API only; no vendor service between Ansible and the relay                  |
 | Auth     | HTTP digest, user `admin`           | Password in `ansible/group_vars/bastion.sops.yml`, encrypted to the same age identity as the cluster secrets |
 
+### Moving the relay
+
 Operated by [`ansible/power.yml`](../ansible/power.yml), which runs on `mgmt` with no facts gathered and nothing reached over SSH, so it still works when the Proxmox host is exactly what is unreachable. A plain run reports relay state and metering; `-e shelly_relay_state=on` applies mains and waits for the host's SSH port, which is also the standing check that **Restore on AC power loss: Power On** is still set.
 
 Two safety properties are worth stating, because the plug is a power cut and not a shutdown:
@@ -55,9 +57,29 @@ Two safety properties are worth stating, because the plug is a power cut and not
 - `initial_state: restore_last` and `autorecover_voltage_errors: true` are converged on every run. A plug that reboots for its own reasons, or trips its voltage protection, must not leave the host unpowered with nobody watching.
 - Opening the relay is refused while the plug reads more than `shelly_standby_watts`. The power meter is the evidence that a shutdown actually finished, which is a better gate than a fixed sleep. `-e shelly_force_cut=true` overrides it, for a host too wedged to shut itself down and accepting an unclean loss.
 
+### Taking the lab down and bringing it back
+
+[`ansible/lab-down.yml`](../ansible/lab-down.yml) is the graceful whole: it cordons and drains both k3s nodes, shuts the GPU node and then the server down with `qm shutdown`, arms the plug, and powers the host off. [`ansible/lab-up.yml`](../ansible/lab-up.yml) is the other half, and exists because a cordoned node schedules nothing: without it the lab would come back into an empty cluster.
+
+One constraint shapes both playbooks. Ansible runs on `mgmt`, and `mgmt` is a VM on the host being powered down, so nothing in the run outlives the host. The last step therefore cannot be "watch the meter, then cut mains" — by then there is nothing left to watch with. The only device still powered and on the network afterwards is the plug, so the watcher has to be the plug: `lab_power` converges a script onto the plug's own script engine, and arming it is the last thing `lab-down.yml` does while the control node still exists. The script polls its own meter and opens the relay after six consecutive samples at or below `shelly_standby_watts`.
+
+Mains is cut rather than left applied for the same reason the plug is here at all. The host boots on applied mains, through **Restore on AC power loss: Power On**, so a relay left closed over a shut-down host can never close again and the host could only be started by hand. Opening the relay is what keeps the lab remotely recoverable.
+
+The watcher's interlocks both fail towards leaving the relay closed:
+
+- Nothing is cut until the host has been seen drawing *more* than standby. A stray start does nothing, rather than cutting a host that is merely idle.
+- It gives up after a bounded number of polls, ten minutes at the defaults, against a shutdown that takes well under one.
+- Its `enable` is held false and every ordinary `power.yml` run stops it if it is found running. A plug that reboots for its own reasons has no idea whether a shutdown was ever in progress, and an armed watcher without one would cut mains at the host's next idle.
+
+Applying mains is the one thing neither playbook can do, and necessarily so: it is what starts the VM they would run on. That is the Shelly app, or `power.yml -e shelly_relay_state=on` from a host outside the lab.
+
+### Digest authentication
+
 The role computes the digest itself rather than letting `ansible.builtin.uri` do it. `uri` is built on Python's `urllib`, which implements only MD5 and SHA-1, while this firmware challenges with SHA-256. Two things cost a round trip each on the way to a working call: the nonce is base64, so it carries `/`, `+` and `=` and a character-class regex mangles it; and `ha2` is transport-dependent, hashing the fixed `dummy_method:dummy_uri` over WebSocket but the real `POST:/rpc` over HTTP, which is what most example code in the wild gets wrong for this transport.
 
-Only the host is on the plug. The switch, router and NAS are deliberately not: the plug is controlled over the network it would be cutting, and the NAS is the nightly `vzdump` target.
+### What is on the plug
+
+Only the host. The switch, router and NAS are deliberately not: the plug is controlled over the network it would be cutting, and the NAS is the nightly `vzdump` target.
 
 ## IOMMU
 

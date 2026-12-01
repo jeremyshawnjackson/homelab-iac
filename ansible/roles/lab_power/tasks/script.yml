@@ -1,0 +1,104 @@
+---
+# Converge the mains-cut watcher onto the plug's own script engine.
+#
+# This runs on every power.yml run, for the same reason the switch
+# configuration does: a watcher that has drifted from the repository, or that
+# an aborted lab-down left armed, is a hazard and not an inconvenience. An
+# armed watcher with no shutdown in progress opens the relay the moment the
+# host idles below the standby threshold.
+#
+# Converging never starts the script. tasks/arm.yml is the only thing that
+# does, and only lab-down.yml reaches it.
+
+- name: Render the mains-cut script
+  ansible.builtin.set_fact:
+    shelly_cut_code: "{{ lookup('ansible.builtin.template', 'cut-on-standby.js.j2') }}"
+
+- name: List the scripts on the plug
+  ansible.builtin.include_tasks: rpc.yml
+  vars:
+    rpc_method: Script.List
+
+# Matched by name rather than id: Script.Create assigns the id, and nothing in
+# this repository gets to choose it.
+- name: Find the mains-cut script
+  ansible.builtin.set_fact:
+    shelly_cut: >-
+      {{ rpc_result.json.result.scripts
+         | selectattr('name', 'equalto', shelly_cut_name)
+         | list | first | default({}) }}
+
+- name: Note whether the script has to be created
+  ansible.builtin.set_fact:
+    shelly_cut_created: "{{ not shelly_cut }}"
+
+- name: Create the mains-cut script
+  ansible.builtin.include_tasks: rpc.yml
+  vars:
+    rpc_method: Script.Create
+    rpc_params:
+      name: "{{ shelly_cut_name }}"
+    rpc_changed: true
+  when: shelly_cut_created | bool
+
+- name: Keep the created script's id
+  ansible.builtin.set_fact:
+    shelly_cut: "{{ {'id': rpc_result.json.result.id, 'enable': false, 'running': false} }}"
+  when: shelly_cut_created | bool
+
+# Two reasons, either of which is enough. Script.PutCode refuses to overwrite a
+# running script, and a watcher left armed outside a lab-down is exactly the
+# drift this task exists to remove.
+- name: Stop a mains-cut script left armed
+  ansible.builtin.include_tasks: rpc.yml
+  vars:
+    rpc_method: Script.Stop
+    rpc_params:
+      id: "{{ shelly_cut.id }}"
+    rpc_changed: true
+  when: shelly_cut.running | default(false) | bool
+
+- name: Read the script currently on the plug
+  ansible.builtin.include_tasks: rpc.yml
+  vars:
+    rpc_method: Script.GetCode
+    rpc_params:
+      id: "{{ shelly_cut.id }}"
+  when: not shelly_cut_created | bool
+
+# A non-zero `left` means GetCode returned only part of the code, so the
+# comparison was against a prefix. Treating that as drift rewrites the script,
+# which is self-correcting and costs one call. Compared trimmed because the
+# template lookup and the device each decide for themselves whether the code
+# ends in a newline.
+- name: Note whether the script has drifted
+  ansible.builtin.set_fact:
+    shelly_cut_drifted: >-
+      {{ true if shelly_cut_created | bool
+         else ((rpc_result.json.result.left | int != 0)
+               or ((rpc_result.json.result.data | trim) != (shelly_cut_code | trim))) }}
+
+- name: Write the mains-cut script
+  ansible.builtin.include_tasks: rpc.yml
+  vars:
+    rpc_method: Script.PutCode
+    rpc_params:
+      id: "{{ shelly_cut.id }}"
+      code: "{{ shelly_cut_code }}"
+      append: false
+    rpc_changed: true
+  when: shelly_cut_drifted | bool
+
+# `enable` is autostart on boot, and it must stay off. A plug that reboots for
+# its own reasons has no idea whether a shutdown was ever in progress, and a
+# watcher that starts without one would cut mains at the host's next idle.
+- name: Keep the watcher out of the plug's boot path
+  ansible.builtin.include_tasks: rpc.yml
+  vars:
+    rpc_method: Script.SetConfig
+    rpc_params:
+      id: "{{ shelly_cut.id }}"
+      config:
+        enable: false
+    rpc_changed: true
+  when: shelly_cut.enable | default(false) | bool

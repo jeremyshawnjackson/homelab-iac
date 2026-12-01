@@ -1,0 +1,27 @@
+---
+# 'drained' cordons and evicts; 'ready' uncordons. Nothing here reboots or
+# powers anything: the state is the cluster's, not the hardware's.
+cluster_drain_state: drained
+
+# Workloads first, control plane second. Draining the server evicts Argo CD,
+# and there is no reason for that to happen while pods are still coming off the
+# GPU node. Returning to service reverses the order.
+cluster_drain_nodes:
+  - gpu-node
+  - k3s-server
+
+# Per node. A drain that has not finished by then is reported and the shutdown
+# continues: see the role's tasks for why that is not a failure.
+cluster_drain_timeout: 120s
+
+# --ignore-daemonsets: a DaemonSet pod is recreated on the node it was evicted
+#   from, so drain refuses to evict one unless told to leave it alone.
+# --delete-emptydir-data: an emptyDir does not survive the shutdown either way,
+#   and without this any pod holding one blocks the drain.
+# --force: evicts pods no controller owns, which will not come back. Correct
+#   for a lab going down, and wrong in a rolling upgrade, which is why it is
+#   written here rather than buried in the command.
+cluster_drain_flags:
+  - --ignore-daemonsets
+  - --delete-emptydir-data
+  - --force

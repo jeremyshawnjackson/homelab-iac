@@ -1,0 +1,30 @@
+---
+# 'stopped' or 'running'.
+guest_power_state: stopped
+
+# Shutdown order. Reversed on the way back up, so the control plane is there
+# before the node that joins it.
+#
+# The control node is deliberately absent from this list. Ansible runs on it,
+# and it is the only thing left that can arm the plug's watcher, so it has to
+# outlive every other guest. It is stopped by the host's own shutdown, through
+# pve-guests.service, which sends the same ACPI event to the same guest agent
+# that `qm shutdown` would.
+guest_power_order:
+  - gpu-node
+  - k3s-server
+
+# How long `qm shutdown` waits on the guest agent and ACPI before returning
+# non-zero. The k3s nodes stop services and unmount within a few seconds of
+# this; the headroom is for a node mid-eviction.
+guest_power_shutdown_timeout: 180
+
+# A guest that ignored ACPI gets `qm stop`, which is a hard power-off of that
+# guest and risks a dirty filesystem inside it. Off by default, and named in
+# the failure message: the usual cause is a guest that is wedged rather than
+# slow, and that is worth a human deciding. Pass it with -e on the one run.
+guest_power_force_stop: false
+
+# How long to wait for a started guest's SSH port. The GPU node is the slow
+# one: vfio pins and zeroes 20 GB before the guest's firmware runs.
+guest_power_boot_timeout: 300

@@ -1,0 +1,117 @@
+---
+# Stop or start the lab's guests, in a deliberate order, from the Proxmox host.
+#
+# `qm shutdown` is an ACPI event handled by the guest's own systemd, so the
+# guest decides when it is done. That is the difference between this and `qm
+# stop`, which is the guest's power cord.
+
+- name: Read the guests on this node
+  ansible.builtin.command: pvesh get /nodes/{{ inventory_hostname }}/qemu --output-format json
+  register: guest_inventory
+  changed_when: false
+
+# Terraform owns the vm ids. Repeating them in Ansible would be a second copy
+# to drift, and the host already knows the mapping.
+- name: Map guest names to vm ids
+  ansible.builtin.set_fact:
+    guest_vmids: >-
+      {{ guest_inventory.stdout | from_json
+         | items2dict(key_name='name', value_name='vmid') }}
+    guest_states: >-
+      {{ guest_inventory.stdout | from_json
+         | items2dict(key_name='name', value_name='status') }}
+
+- name: Require every guest in the order to exist on this node
+  ansible.builtin.assert:
+    that: guest_power_order | difference(guest_vmids.keys() | list) | length == 0
+    fail_msg: >-
+      guest_power_order names
+      {{ guest_power_order | difference(guest_vmids.keys() | list) | join(', ') }},
+      which is not a guest on {{ inventory_hostname }}. The guests here are
+      {{ guest_vmids.keys() | list | sort | join(', ') }}. Either the VM was
+      renamed or Terraform has not built it yet.
+    quiet: true
+
+- name: Stop the guests
+  when: guest_power_state == 'stopped'
+  block:
+    # Sequential by virtue of being a loop on one host, which is the point: the
+    # GPU node's pods are gone before the API server they report to goes away.
+    # Already-stopped guests are skipped because `qm shutdown` treats one as an
+    # error rather than as nothing to do.
+    - name: Shut the guests down in order
+      ansible.builtin.command: >
+        qm shutdown {{ guest_vmids[item] }}
+        --timeout {{ guest_power_shutdown_timeout }}
+      loop: "{{ guest_power_order }}"
+      when: guest_states[item] == 'running'
+      register: guest_shutdown
+      changed_when: guest_shutdown.rc == 0
+      failed_when: false
+
+    # `qm status` answers with exactly "status: <state>", which is why this
+    # compares for equality rather than searching: a guest in any state other
+    # than stopped, including one mid-shutdown, counts as still running.
+    - name: Read each guest's state after the shutdown
+      ansible.builtin.command: qm status {{ guest_vmids[item] }}
+      loop: "{{ guest_power_order }}"
+      register: guest_recheck
+      changed_when: false
+
+    - name: Note the guests that did not stop
+      ansible.builtin.set_fact:
+        guest_stuck: >-
+          {{ guest_recheck.results
+             | rejectattr('stdout', 'equalto', 'status: stopped')
+             | map(attribute='item') | list }}
+
+    - name: Require every guest to have stopped
+      ansible.builtin.assert:
+        that: guest_stuck | length == 0
+        fail_msg: >-
+          {{ guest_stuck | join(', ') }} ignored ACPI for
+          {{ guest_power_shutdown_timeout }} s and is still running, so the
+          host has not been shut down and mains has not been touched. Find out
+          why the guest is wedged, or accept a hard power-off of that guest
+          alone and re-run with -e guest_power_force_stop=true.
+        quiet: true
+      when: not guest_power_force_stop | bool
+
+    # The guest's power cord, not the host's: the rest of the lab is still
+    # coming down gracefully around it.
+    - name: Force the stuck guests off
+      ansible.builtin.command: qm stop {{ guest_vmids[item] }}
+      loop: "{{ guest_stuck }}"
+      when: guest_power_force_stop | bool
+      changed_when: true
+
+    - name: Report the stopped guests
+      ansible.builtin.debug:
+        msg: >-
+          stopped {{ guest_power_order | join(', ') }}{{
+            ' (' ~ (guest_stuck | join(', ')) ~ ' needed qm stop)'
+            if guest_stuck | length > 0 else '' }}.
+          The control node is still up, and the host's own shutdown stops it.
+
+- name: Start the guests
+  when: guest_power_state == 'running'
+  block:
+    # Reversed: the API server is listening before the node that registers
+    # with it tries to.
+    - name: Start the guests in order
+      ansible.builtin.command: qm start {{ guest_vmids[item] }}
+      loop: "{{ guest_power_order | reverse | list }}"
+      when: guest_states[item] != 'running'
+      changed_when: true
+
+    # On the host rather than from the control node, because this is the same
+    # check either way and the host is where the vm ids already are. A guest
+    # that never answers here is a guest whose boot failed, which is worth
+    # finding now rather than when Argo CD reports a node missing.
+    - name: Wait for each guest's SSH port
+      ansible.builtin.wait_for:
+        host: "{{ hostvars[item].ansible_host }}"
+        port: 22
+        timeout: "{{ guest_power_boot_timeout }}"
+        sleep: 5
+      loop: "{{ guest_power_order | reverse | list }}"

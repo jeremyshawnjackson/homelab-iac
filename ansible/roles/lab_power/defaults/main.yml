@@ -1,6 +1,6 @@
 ---
 # Declared here rather than in group_vars because these are properties of the
-# device and of the safety argument, not of this site.
+# device.
 
 # What the plug's switch must always be set to. The role converges these on
 # every run, so a setting changed by hand in the app does not stay changed.
@@ -38,3 +38,25 @@ shelly_force_cut: false
 # booted host; this is the check that it is still true.
 shelly_wait_for_host: true
 shelly_host_boot_timeout: 300
+
+# The mains-cut watcher that runs on the plug's own script engine. The control
+# node is a VM on the host it powers down, so nothing here can watch the host
+# reach standby; the plug is the only thing still up. See
+# templates/cut-on-standby.js.j2.
+#
+#   shelly_cut_confirmations  consecutive samples at or below
+#     shelly_standby_watts before the relay opens. A single sample would be
+#     enough to be fooled by the dip between ACPI and power-off.
+#   shelly_cut_max_polls      the watcher's own patience. Past it, it gives up
+#     with the relay closed rather than cutting a host that is still running.
+#     At the defaults that is 10 minutes, against a shutdown that takes well
+#     under one.
+shelly_cut_name: lab-cut
+shelly_cut_poll_seconds: 10
+shelly_cut_confirmations: 6
+shelly_cut_max_polls: 60
+
+# Starts the watcher. Set only by lab-down.yml, on the one run that is about to
+# take the host away. Every other run converges the script and stops it if it
+# was left armed.
+shelly_arm_cut: false

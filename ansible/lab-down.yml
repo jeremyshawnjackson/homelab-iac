@@ -1,0 +1,99 @@
+---
+# Take the whole lab down gracefully and leave it able to come back.
+#
+#   ansible-playbook lab-down.yml
+#
+# The ordering constraint that shapes this playbook is that Ansible runs on
+# mgmt, and mgmt is a VM on the host being powered down. Nothing here outlives
+# the host, so the last step cannot be "watch the meter, then cut mains": by
+# then there is nothing left to watch with. The watcher has to be the plug, and
+# arming it is therefore the last thing done while the control node still
+# exists.
+#
+# Why mains is cut at all, rather than leaving the host at standby: the host
+# boots on applied mains, through the BIOS's "Restore on AC power loss: Power
+# On". A relay left closed over a shut-down host can never close again, so the
+# host could only be started by a human standing in front of it. Opening the
+# relay is what keeps the lab remotely recoverable.
+#
+# Bringing it back is lab-up.yml.
+
+- name: Check the plug before anything is shut down
+  hosts: bastion
+  become: false
+  gather_facts: false
+  roles:
+    - lab_power
+  post_tasks:
+    # Both of these are cheap to check now and expensive to discover later: a
+    # drained cluster and a stopped node are no help if the plug turns out to
+    # be unreachable or already open.
+    - name: Require the relay to be closed
+      ansible.builtin.assert:
+        that: shelly_switch.output | bool
+        fail_msg: >-
+          The plug's relay is already open, so the host has no mains and there
+          is nothing here to shut down.
+        quiet: true
+
+    - name: Require the host to be drawing more than standby
+      ansible.builtin.assert:
+        that: shelly_switch.apower | float > shelly_standby_watts | float
+        fail_msg: >-
+          The plug reads {{ shelly_switch.apower }} W, at or below the
+          {{ shelly_standby_watts }} W standby threshold, so the host is
+          already down. To open the relay from here:
+          ansible-playbook power.yml -e shelly_relay_state=off
+        quiet: true
+
+- name: Drain the cluster
+  hosts: bastion
+  become: false
+  gather_facts: false
+  roles:
+    - role: cluster_drain
+      cluster_drain_state: drained
+
+- name: Stop the cluster guests
+  hosts: proxmox
+  gather_facts: false
+  roles:
+    - role: guest_power
+      guest_power_state: stopped
+
+# Everything below this line happens with no way back: the watcher is armed and
+# then the control node is taken away mid-run.
+- name: Arm the plug's mains-cut watcher
+  hosts: bastion
+  become: false
+  gather_facts: false
+  roles:
+    - role: lab_power
+      shelly_arm_cut: true
+
+- name: Shut the host down
+  hosts: proxmox
+  gather_facts: false
+  tasks:
+    # Fire and forget, because the host takes sshd and this play's own
+    # connection down with it, and a task waiting for an exit status it can
+    # never receive would report a failure for a shutdown that worked.
+    #
+    # mgmt goes down here too, through pve-guests.service, which is an ACPI
+    # shutdown handled by its guest agent exactly as `qm shutdown` would be.
+    # The run therefore ends by losing its own control node, and Ansible
+    # reporting the last task as unreachable is the expected outcome rather
+    # than a fault.
+    - name: Power the Proxmox host off
+      ansible.builtin.command: shutdown --poweroff +0
+      async: 1
+      poll: 0
+      changed_when: true
+
+    - name: Say what happens next
+      ansible.builtin.debug:
+        msg:
+          - "The host is shutting down, and this control node with it."
+          - "The plug is watching its own meter and will open the relay once the host sits at standby."
+          - "Confirm from anywhere that can reach the plug: the relay should be open and the draw 0 W."
+          - "To bring the lab back: apply mains, then run lab-up.yml from mgmt."

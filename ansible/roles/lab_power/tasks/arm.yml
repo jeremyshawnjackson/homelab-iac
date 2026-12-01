@@ -1,0 +1,63 @@
+---
+# Start the plug's mains-cut watcher. Reached only when shelly_arm_cut is true,
+# which only ansible/lab-down.yml sets, on the one run that is about to take
+# the host away.
+
+- name: Refuse to arm and move the relay in the same run
+  ansible.builtin.assert:
+    that: shelly_relay_state is none
+    fail_msg: >-
+      shelly_relay_state is {{ shelly_relay_state }} and shelly_arm_cut is
+      true. Arming hands the cut to the plug; moving the relay does it here.
+      Asking for both in one run means one of them is not what was intended.
+    quiet: true
+
+# The watcher will not cut a host it never saw running, so arming a host that
+# is already down is a no-op that reads like a success. Fail loudly instead.
+- name: Require the host to be drawing power before arming
+  ansible.builtin.assert:
+    that: shelly_switch.apower | float > shelly_standby_watts | float
+    fail_msg: >-
+      The plug reads {{ shelly_switch.apower }} W, at or below the
+      {{ shelly_standby_watts }} W standby threshold, so the host is already
+      down. The watcher refuses to cut a host it never saw running, so arming
+      now would do nothing at all. Cut mains directly instead:
+      ansible-playbook power.yml -e shelly_relay_state=off
+    quiet: true
+
+- name: Arm the mains-cut watcher
+  ansible.builtin.include_tasks: rpc.yml
+  vars:
+    rpc_method: Script.Start
+    rpc_params:
+      id: "{{ shelly_cut.id }}"
+    rpc_changed: true
+
+- name: Read the watcher's status
+  ansible.builtin.include_tasks: rpc.yml
+  vars:
+    rpc_method: Script.GetStatus
+    rpc_params:
+      id: "{{ shelly_cut.id }}"
+
+# Script.Start answers before the script has run a line, so a syntax error
+# shows up here and nowhere earlier. This assert is the last point at which the
+# shutdown can still be called off: past it, the host goes down believing
+# something will cut its mains.
+- name: Require the watcher to be running
+  ansible.builtin.assert:
+    that: rpc_result.json.result.running | bool
+    fail_msg: >-
+      The plug accepted Script.Start but {{ shelly_cut_name }} is not running
+      ({{ rpc_result.json.result.errors | default([]) | join(', ')
+          or 'no errors reported' }}).
+      Do not shut the host down. Nothing would open the relay, and with mains
+      still applied the host could only be brought back by hand.
+    quiet: true
+
+- name: Report the armed watcher
+  ansible.builtin.debug:
+    msg:
+      - "armed:   {{ shelly_cut_name }} (script {{ shelly_cut.id }}) is running on the plug"
+      - "cuts at: {{ shelly_cut_confirmations }} consecutive samples at or below {{ shelly_standby_watts }} W, polled every {{ shelly_cut_poll_seconds }} s"
+      - "gives up: after {{ ((shelly_cut_max_polls | int) * (shelly_cut_poll_seconds | int) / 60) | round(1) }} minutes, leaving the relay closed"

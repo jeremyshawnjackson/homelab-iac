@@ -1,0 +1,52 @@
+---
+# Bring the lab back up after lab-down.yml.
+#
+#   ansible-playbook lab-up.yml
+#
+# This runs on mgmt, so mgmt has to be up before it can run at all, which means
+# mains has already been applied and the host has already booted. Applying
+# mains is therefore not this playbook's job and cannot be: it is done from the
+# Shelly app, or with `ansible-playbook power.yml -e shelly_relay_state=on`
+# from anywhere outside the host. The first play here only confirms the state
+# it inherited.
+#
+# What this playbook is for is the half that lab-down.yml could not undo. The
+# nodes were cordoned on the way down, and a cordoned node schedules nothing,
+# so a lab that came back without this is a lab that boots into an empty
+# cluster.
+
+- name: Confirm the plug and disarm the watcher
+  hosts: bastion
+  become: false
+  gather_facts: false
+  roles:
+    # The role converges the mains-cut script on every run, which includes
+    # stopping it if it is still armed. Reaching this play at all means the cut
+    # already happened and the watcher has no business still running.
+    - lab_power
+  post_tasks:
+    - name: Require the relay to be closed
+      ansible.builtin.assert:
+        that: shelly_switch.output | bool
+        fail_msg: >-
+          The plug's relay is open, so the host has no mains. This playbook
+          cannot apply it: it is running on a VM on that host, which means
+          something else has already powered the host on. Apply mains from the
+          Shelly app, or from a host outside the lab with
+          ansible-playbook power.yml -e shelly_relay_state=on
+        quiet: true
+
+- name: Start the cluster guests
+  hosts: proxmox
+  gather_facts: false
+  roles:
+    - role: guest_power
+      guest_power_state: running
+
+- name: Return the cluster to service
+  hosts: bastion
+  become: false
+  gather_facts: false
+  roles:
+    - role: cluster_drain
+      cluster_drain_state: ready

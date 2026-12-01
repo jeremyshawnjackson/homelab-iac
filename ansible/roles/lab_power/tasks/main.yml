@@ -82,6 +82,14 @@
       - "metered:   {{ (shelly_switch.aenergy.total / 1000) | round(3) }} kWh since the counter was last reset"
       - "plug temp: {{ shelly_switch.temperature.tC }} C"
 
+# --- The plug's own watcher -------------------------------------------------
+# Converged on every run, including one that only reports: an armed watcher
+# left behind by an aborted lab-down opens the relay at the host's next idle,
+# so finding it is worth four RPC calls a run.
+
+- name: Converge the mains-cut watcher
+  ansible.builtin.include_tasks: script.yml
+
 # --- Power transitions ------------------------------------------------------
 # Only reached when shelly_relay_state is set. A plain run reports and stops.
 
@@ -131,3 +139,9 @@
   when:
     - shelly_relay_state == 'on'
     - shelly_wait_for_host | bool
+
+# Arming hands the cut to the plug and is the last thing lab-down.yml does
+# before the host, and this control node with it, goes away.
+- name: Arm the mains-cut watcher
+  ansible.builtin.include_tasks: arm.yml
+  when: shelly_arm_cut | bool

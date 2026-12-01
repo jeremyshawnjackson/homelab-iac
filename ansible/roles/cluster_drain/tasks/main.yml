@@ -1,0 +1,87 @@
+---
+# Runs on the control node as the admin user, which is where the kubeconfig
+# that roles/k3s_server installed lives. Nothing is reached over SSH.
+#
+# Every task here tolerates an unreachable API server, and that is a decision
+# rather than an oversight. The drain is what lets pods terminate on their own
+# terms; it is not what makes the shutdown safe. A guest stopped by `qm
+# shutdown` gets an ACPI event and a systemd stop whether or not it was drained
+# first, so a lab with a broken cluster still has to be able to go down.
+
+- name: Check whether the API server answers
+  ansible.builtin.command: kubectl get --raw /readyz
+  register: cluster_readyz
+  changed_when: false
+  failed_when: false
+
+- name: Report an unreachable cluster
+  ansible.builtin.debug:
+    msg: >-
+      The API server did not answer, so the drain is being skipped and the
+      guests will be shut down undrained:
+      {{ cluster_readyz.stderr | default('') | trim | default('no error text', true) }}
+  when: cluster_readyz.rc != 0
+
+- name: Take the nodes out of service
+  when:
+    - cluster_readyz.rc == 0
+    - cluster_drain_state == 'drained'
+  block:
+    # Cordon first, across every node, before any eviction. Draining the GPU
+    # node while the server is still schedulable would invite the scheduler to
+    # place an evicted pod on the node that is about to be drained next.
+    - name: Cordon the nodes
+      ansible.builtin.command: kubectl cordon {{ item }}
+      loop: "{{ cluster_drain_nodes }}"
+      register: cluster_cordon
+      changed_when: "'already cordoned' not in cluster_cordon.stdout"
+
+    # Not failed_when: a drain that times out has pods that would not leave,
+    # and stopping here would leave the cluster cordoned, the guests up and the
+    # operator holding a half-finished shutdown. The outcome is reported
+    # instead, and the shutdown carries on.
+    - name: Drain the nodes
+      ansible.builtin.command: >
+        kubectl drain {{ item }}
+        {{ cluster_drain_flags | join(' ') }}
+        --timeout={{ cluster_drain_timeout }}
+      loop: "{{ cluster_drain_nodes }}"
+      register: cluster_drain_run
+      changed_when: cluster_drain_run.rc == 0
+      failed_when: false
+
+    - name: Report any node that did not drain cleanly
+      ansible.builtin.debug:
+        msg: >-
+          {{ item.item }} did not finish draining within
+          {{ cluster_drain_timeout }}. Its remaining pods will be stopped by
+          the guest shutdown instead:
+          {{ item.stderr | default('') | trim | default('no error text', true) }}
+      loop: "{{ cluster_drain_run.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: item.rc != 0
+
+- name: Return the nodes to service
+  when:
+    - cluster_readyz.rc == 0
+    - cluster_drain_state == 'ready'
+  block:
+    # The control plane comes back schedulable before the GPU node does, which
+    # is the reverse of the order they left service in.
+    - name: Uncordon the nodes
+      ansible.builtin.command: kubectl uncordon {{ item }}
+      loop: "{{ cluster_drain_nodes | reverse | list }}"
+      register: cluster_uncordon
+      changed_when: "'already uncordoned' not in cluster_uncordon.stdout"
+
+- name: Require the cluster to be reachable before reporting it ready
+  ansible.builtin.assert:
+    that: cluster_readyz.rc == 0
+    fail_msg: >-
+      The API server did not answer, so the nodes are still cordoned from the
+      last lab-down and the cluster will schedule nothing. Fix the cluster and
+      re-run this play, or uncordon by hand:
+      kubectl uncordon {{ cluster_drain_nodes | join(' ') }}
+    quiet: true
+  when: cluster_drain_state == 'ready'
