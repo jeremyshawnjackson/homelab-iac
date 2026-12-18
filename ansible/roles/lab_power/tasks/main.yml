@@ -90,6 +90,11 @@
 - name: Converge the mains-cut watcher
   ansible.builtin.include_tasks: script.yml
 
+# Read after converging, not before: converging is what fixes a watcher left
+# armed, and the record is about the run before this one either way.
+- name: Report the watcher's last outcome
+  ansible.builtin.include_tasks: record.yml
+
 # --- Power transitions ------------------------------------------------------
 # Only reached when shelly_relay_state is set. A plain run reports and stops.
 

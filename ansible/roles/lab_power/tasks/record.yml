@@ -1,0 +1,56 @@
+---
+# Read back what the plug's watcher saw the last time it finished.
+#
+# This is the only route the reading has out of a lab-down. The watcher's
+# console.log goes to a live WebSocket stream that the device keeps no copy
+# of, so a line printed while the host was going down reached whoever had the
+# Scripts page open and no one else; the control node that would otherwise
+# have collected it is, by design, already gone. The watcher therefore writes
+# its outcome to the plug's KVS, and this reads it on the next run.
+#
+# Everything here tolerates the record being absent. It is absent on a plug
+# that has never completed a lab-down, and it is absent on firmware without a
+# KVS component at all, which is not a reason to fail a power operation.
+
+- name: Read the watcher's last outcome
+  ansible.builtin.include_tasks: rpc.yml
+  vars:
+    rpc_method: KVS.Get
+    rpc_params:
+      key: "{{ shelly_cut_record_key }}"
+    # A key that was never written is a 404 with an error body, which is an
+    # answer rather than a fault.
+    rpc_status: [200, 401, 404]
+
+# KVS stores a string, so the watcher's JSON.stringify output comes back as
+# text and is parsed here. Guarded on `result` rather than the status code: a
+# firmware with no KVS at all answers 200 with an error object instead.
+- name: Keep the watcher's last outcome
+  ansible.builtin.set_fact:
+    shelly_cut_record: >-
+      {{ (rpc_result.json.result.value | from_json)
+         if rpc_result.json.result.value is defined else {} }}
+
+- name: Report the last cut
+  ansible.builtin.debug:
+    msg: >-
+      last cut: {{ shelly_cut_record.outcome | default('?') }} at
+      {{ shelly_cut_record.watts | default('?') }} W against a
+      {{ shelly_cut_record.threshold | default('?') }} W threshold, after
+      {{ shelly_cut_record.polls | default('?') }} polls
+      {{ ('on ' ~ ('%Y-%m-%d %H:%M:%S UTC' | strftime(shelly_cut_record.at)))
+         if shelly_cut_record.at | default(0) | int > 0
+         else '(the plug could not timestamp it)' }}
+  when: shelly_cut_record | length > 0
+
+# Not a failure. A plug that has never taken the lab down has nothing to say,
+# and so does one whose firmware has no KVS, which is the case this cannot
+# distinguish without a round trip nobody needs.
+- name: Note that the plug has no record yet
+  ansible.builtin.debug:
+    msg: >-
+      The plug holds no {{ shelly_cut_record_key }} record, so either no
+      lab-down has completed since the watcher started storing one, or this
+      firmware has no KVS component. The next completed lab-down will say
+      which.
+  when: shelly_cut_record | length == 0

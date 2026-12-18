@@ -77,6 +77,23 @@ Applying mains is the one thing neither playbook can do, and necessarily so: it 
 
 The role computes the digest itself rather than letting `ansible.builtin.uri` do it. `uri` is built on Python's `urllib`, which implements only MD5 and SHA-1, while this firmware challenges with SHA-256. Two things cost a round trip each on the way to a working call: the nonce is base64, so it carries `/`, `+` and `=` and a character-class regex mangles it; and `ha2` is transport-dependent, hashing the fixed `dummy_method:dummy_uri` over WebSocket but the real `POST:/rpc` over HTTP, which is what most example code in the wild gets wrong for this transport.
 
+`urllib` is not the only client that falls over here. `curl --digest` reads the `WWW-Authenticate: Digest qop="auth", realm="shellyplugusg4-...", nonce="...", algorithm=SHA-256` challenge and then sends no `Authorization` header at all, failing with exit 94 rather than an authentication error. A same-origin `fetch('/rpc/Switch.GetStatus?id=0')` from the plug's own signed-in web UI returns 401 for a different reason: the browser does not apply digest to `fetch`, and the UI computes the digest in JavaScript itself. So there is no shortcut to a quick reading by hand — `power.yml` is the way to query the plug.
+
+### Reading the watcher's result
+
+The script console in the plug's web UI is a live WebSocket stream, not a
+stored log: the device keeps no scrollback, so opening the Scripts page after
+a lab-down shows an empty console and says nothing about whether the script
+ran. The one machine that would naturally have been watching is the control
+node, which the shutdown has already taken away.
+
+So the watcher writes its outcome to the plug's own key-value store, under
+`lab-cut-last`, on both terminal paths: the cut and the give-up. That entry is
+on the device and survives the host, and `lab_power` reads it back and reports
+it on the next run, which is where the measured standby draw comes from. To
+watch it happen live instead, leave the Scripts page open on a machine outside
+the lab while `lab-down.yml` runs.
+
 ### What is on the plug
 
 Only the host. The switch, router and NAS are deliberately not: the plug is controlled over the network it would be cutting, and the NAS is the nightly `vzdump` target.

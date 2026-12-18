@@ -52,6 +52,13 @@ shelly_host_boot_timeout: 300
 #     At the defaults that is 10 minutes, against a shutdown that takes well
 #     under one.
 shelly_cut_name: lab-cut
+# Where the watcher leaves its last outcome, in the plug's own key-value
+# store. The script console is a live WebSocket stream the device keeps no
+# copy of, and the one machine that would have been listening is the control
+# node this shutdown takes away. KVS is on the device and survives, so the
+# reading is still there on the next run. No slash in the key: the firmware's
+# accepted character set is not documented, and this needs no structure.
+shelly_cut_record_key: lab-cut-last
 shelly_cut_poll_seconds: 10
 shelly_cut_confirmations: 6
 shelly_cut_max_polls: 60

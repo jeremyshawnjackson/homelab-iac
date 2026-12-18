@@ -21,6 +21,24 @@
 
   The script's `enable` stays false, so a plug that reboots for its own reasons
   does not come back with an armed watcher.
+
+  Why the outcome is written to the plug's KVS. console.log goes to a live
+  WebSocket stream and nowhere else: the device keeps no scrollback, so a log
+  line emitted during a lab-down reaches whoever happened to have the Scripts
+  page open, and otherwise reaches no one. The control node is deliberately
+  dead by then, which is the same constraint that put the watcher here. The
+  KVS entry is on the device and survives the shutdown, so the next run can
+  read back what the meter actually said. It is written on both terminal
+  paths, cut and give-up, and never gated on: a KVS that this firmware does
+  not have must not keep the relay closed. `record` is therefore fire and
+  forget, and its timestamp uses the same failed lower bound as the meter
+  reading, which is also false for the missing field an unsynchronised clock
+  leaves behind.
+
+  Keep an eye on the rendered size. The body goes up in a single PutCode, and
+  the vendor's own uploader chunks at 1024 bytes; 2,998 bytes of JSON is known
+  to work on this device, more is not. If PutCode starts refusing, the remedy
+  is to chunk it with `append: true` rather than to delete comments.
 #}
 // lab-cut: open the relay once the host has reached standby.
 // Converged by ansible/roles/lab_power from templates/cut-on-standby.js.j2.
@@ -31,6 +49,7 @@ let STANDBY_W = {{ shelly_standby_watts }};
 let POLL_MS = {{ (shelly_cut_poll_seconds | int) * 1000 }};
 let CONFIRMATIONS = {{ shelly_cut_confirmations }};
 let MAX_POLLS = {{ shelly_cut_max_polls }};
+let RECORD_KEY = "{{ shelly_cut_record_key }}";
 
 let seenRunning = false;
 let below = 0;
@@ -53,6 +72,33 @@ function onCut(result, error_code, error_message) {
     return;
   }
   console.log("lab-cut: relay open, host isolated from mains");
+}
+
+function onRecord(result, error_code, error_message) {
+  if (error_code !== 0) {
+    console.log("lab-cut: could not store the reading:", error_code, error_message);
+    return;
+  }
+  console.log("lab-cut: reading stored under", RECORD_KEY);
+}
+
+function record(outcome, watts) {
+  let at = 0;
+  let sys = Shelly.getComponentStatus("sys");
+  if (sys !== null && sys.unixtime >= 0) {
+    at = sys.unixtime;
+  }
+  Shelly.call("KVS.Set", {
+    key: RECORD_KEY,
+    value: JSON.stringify({
+      outcome: outcome,
+      watts: watts,
+      threshold: STANDBY_W,
+      polls: polls,
+      confirmations: CONFIRMATIONS,
+      at: at
+    })
+  }, onRecord);
 }
 
 function poll() {
@@ -92,6 +138,7 @@ function poll() {
   if (below >= CONFIRMATIONS) {
     disarm();
     console.log("lab-cut: host is on standby, opening the relay");
+    record("cut", watts);
     Shelly.call("Switch.Set", { id: SWITCH, on: false }, onCut);
     return;
   }
@@ -99,9 +146,11 @@ function poll() {
   if (polls >= MAX_POLLS) {
     disarm();
     if (seenRunning) {
+      record("gave-up", watts);
       console.log("lab-cut: host still above", STANDBY_W, "W after", polls,
                   "polls, giving up with the relay closed");
     } else {
+      record("never-ran", watts);
       console.log("lab-cut: host was never seen above", STANDBY_W,
                   "W, giving up with the relay closed");
     }

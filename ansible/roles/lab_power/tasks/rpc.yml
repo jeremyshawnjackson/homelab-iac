@@ -13,7 +13,8 @@
 # methods need no auth at all, a fresh nonce per call keeps the nonce count at
 # 1 every time, and nothing has to track nc across the run.
 #
-# Expects: rpc_method, rpc_params (optional), rpc_changed (optional).
+# Expects: rpc_method, rpc_params (optional), rpc_changed (optional),
+#          rpc_status (optional, the status codes to accept).
 # Sets:    rpc_result, whose .json.result holds the device's reply.
 
 # params is omitted rather than sent empty: methods that take no parameters
@@ -30,7 +31,7 @@
     method: POST
     body_format: json
     body: "{{ rpc_body }}"
-    status_code: [200, 401]
+    status_code: "{{ rpc_status | default([200, 401]) }}"
   register: rpc_unauth
   # A 401 here changed nothing, so only a 200 on a mutating call counts.
   changed_when: rpc_changed | default(false) and rpc_unauth.status == 200
@@ -87,7 +88,7 @@
             nonce="{{ rpc_nonce }}", uri="/rpc", algorithm=SHA-256, qop=auth,
             nc={{ rpc_nc }}, cnonce="{{ rpc_cnonce }}",
             response="{{ rpc_auth_response }}"
-        status_code: [200, 401]
+        status_code: "{{ rpc_status | default([200, 401]) }}"
       register: rpc_auth
       changed_when: rpc_changed | default(false) and rpc_auth.status == 200
       no_log: true
