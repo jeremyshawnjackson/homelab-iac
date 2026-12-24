@@ -4,7 +4,7 @@ metadata:
   name: ollama
   namespace: inference
 spec:
-  replicas: 1
+  replicas: 0
   # Recreate, not RollingUpdate. There is one GPU and one ReadWriteOnce
   # volume, so a rolling update would hold both on the old pod while the new
   # one waits for them, and the rollout would never complete.

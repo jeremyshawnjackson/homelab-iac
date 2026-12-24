@@ -7,7 +7,7 @@ spec:
   # Standby. There is one GPU and Ollama holds it, so at most one of the two
   # Deployments can have a replica. To swap them, set this to 1 and Ollama's to
   # 0 in the same commit: Argo CD reverts a change made with kubectl scale.
-  replicas: 0
+  replicas: 1
   # One GPU and one ReadWriteOnce volume, as for Ollama.
   strategy:
     type: Recreate
