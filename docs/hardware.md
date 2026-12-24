@@ -2,7 +2,7 @@
 
 Current state of the lab hardware. Phase docs record when and why things changed; this page always describes what is installed now.
 
-Last updated: 2026-11-13 (during Phase 5).
+Last updated: 2026-12-23 (during Phase 5).
 
 ## Proxmox host (`pve`, 192.168.1.10)
 
@@ -10,7 +10,7 @@ Last updated: 2026-11-13 (during Phase 5).
 | ----------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | Motherboard | ASUS Z170M-PLUS, BIOS 3805 (2018-05-16)                               | Micro-ATX, Z170 chipset                                                                                      |
 | CPU         | Intel Core i5-6600, 4 cores / 4 threads                               | VT-x and VT-d                                                                                                |
-| RAM         | 16 GB: Corsair Vengeance LPX 1×16 GB DDR4 in DIMM_A2                  | Single channel at DDR4-2133. Verified under concurrent load with `stress-ng --vm 4 --vm-method all --verify` |
+| RAM         | 32 GB: 2×16 GB DDR4 in DIMM_A2 and DIMM_B2                            | Warranty replacement for the faulty G.Skill pair. Dual channel at DDR4-2133. Verified, see Phase 5 §6        |
 | Disk 1      | Samsung 850 EVO 250 GB SSD                                            | Proxmox OS, `local`, `local-lvm` (VM disks)                                                                  |
 | Disk 2      | Seagate FireCuda 2 TB SSHD                                            | `bulk`: ISOs, backups, snippets                                                                              |
 | Disk 3      | Seagate FireCuda 2 TB SSHD, NTFS                                      | Not mounted and unused by Proxmox. 40 uncorrectable sectors                                                  |
@@ -144,7 +144,6 @@ IOMMU group 2 holds only the RTX 3080's two functions and its CPU root port; eve
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | GPU PCIe link at x8      | `LnkCap` x16, but the link runs at x8 even under load, after one reseat. Suspect slot, board or card contacts. Low impact on inference                                                                                                |
 | Onboard I219-V NIC       | Dead; unused                                                                                                                                                                                                                          |
-| G.Skill DIMM pair faulty | Both 16 GB Trident Z Neo sticks fail memory verification in either slot at stock DDR4-2133. Returned under warranty. The host runs on a single 16 GB Corsair stick until they are replaced, which is not enough to start the GPU node |
 
 ## Spare hardware
 
@@ -157,5 +156,6 @@ Candidates for a second GPU. Not decided: a second node, a second GPU on this ho
 | GPU         | EVGA RTX 3070 FTW3 (8 GB)                                                                     |
 | Case        | FormD T1 (Mini-ITX, SFX/SFX-L PSU only, GPU up to 325 mm and 3.25 slots, riser-mounted)       |
 | PSU         | Corsair CX750M (750 W, Bronze, semi-modular, ATX), removed from this host. Doesn't fit the T1 |
+| RAM         | Corsair Vengeance LPX 1×16 GB DDR4, removed from this host. Known good                        |
 
 AMD-Vi/IOMMU groups to be verified once a CPU is installed.

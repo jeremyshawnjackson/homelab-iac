@@ -305,6 +305,21 @@ Nothing appeared in SMART, EDAC or the kernel log, since this platform has no
 ECC. Errors surfaced only once the host was close to fully committed, so a 3 GB
 image pull reached them while the smaller writes around it did not.
 
-The host runs on a single 16 GB stick until the pair is replaced, which is not
-enough to start the GPU node. This phase resumes at the Ollama deployment once
-the replacement is in.
+The pair went back under warranty, and the host ran on a single 16 GB stick
+until the replacement arrived. The new pair was verified on 2026-12-23 at stock
+DDR4-2133, before the cluster was returned to service:
+
+| Test                                 | Coverage                 | Result                             |
+| ------------------------------------ | ------------------------ | ---------------------------------- |
+| Memtest86+ 7.20                      | 31.8 GB, 4 threads       | 17 passes, 0 errors in 25 h 16 min |
+| `stress-ng --vm-method all --verify` | 26 GB, 4 workers, 1 hour | 4 passed, 0 failed                 |
+
+```bash
+stress-ng --vm 4 --vm-bytes 26G --vm-method all --verify --timeout 1h --metrics-brief
+# 6.5G per worker, 26G total, run with all guests stopped
+```
+
+Both were run because Memtest86+ alone had not been enough: the faulty pair
+passed 19 passes of it in Phase 3, and `stress-ng` is what caught it here.
+
+With 32 GB back in the host, this phase resumes at the Ollama deployment.
