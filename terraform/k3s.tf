@@ -8,6 +8,7 @@ locals {
       memory    = 6144
       ip        = var.k3s_server_ip
       gpu       = null
+      os_disk   = 32
       data_disk = 0
       startup   = { order = 2, up_delay = 20 }
       tags      = ["homelab", "k3s", "server"]
@@ -18,6 +19,7 @@ locals {
       memory    = 20480
       ip        = var.gpu_node_ip
       gpu       = var.gpu_mapping
+      os_disk   = 64
       data_disk = 200
       startup   = { order = 1, up_delay = 30 }
       tags      = ["homelab", "k3s", "gpu"]
@@ -83,17 +85,20 @@ resource "proxmox_virtual_environment_vm" "k3s" {
     }
   }
 
+  # Container images live here, on the SSD. The GPU node's disk is larger because
+  # vLLM's image is 10 GB compressed, and containerd keeps the compressed layers
+  # as well as the unpacked ones.
   disk {
     datastore_id = "local-lvm"
     interface    = "scsi0"
-    size         = 32
+    size         = each.value.os_disk
     discard      = "on"
     ssd          = true
     iothread     = true
   }
 
-  # Model weights and container images go on the SSHD. They are large, mostly
-  # read sequentially, and must not compete with the OS SSD's thin pool.
+  # Model weights go on the SSHD. They are large, mostly read sequentially, and
+  # must not compete with the OS SSD's thin pool.
   dynamic "disk" {
     for_each = each.value.data_disk == 0 ? [] : [each.value.data_disk]
     content {
