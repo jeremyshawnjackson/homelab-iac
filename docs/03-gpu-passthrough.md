@@ -14,7 +14,7 @@ Current hardware state: [hardware.md](hardware.md).
 | Driver in the VM | 615.71.10 (NVIDIA repository), CUDA 13.4, open kernel module |
 | Sustained load (40 generations, ~15 min) | Flat 65 °C, ~270 W at a 1650 MHz clock cap; no Xid errors, no VM or GPU resets |
 | Inference speed (Llama 3.1 8B, Q4) | 116 tokens/s at the 1650 MHz cap (119.5 stock) |
-| Open items | PCIe link at x8; Ollama memory leak (see section 10) |
+| Open items | PCIe link at x8 |
 
 ## Decisions
 
@@ -242,14 +242,16 @@ Out of memory: Killed process 1542 (llama-server) ... anon-rss:7261116kB, file-r
 - The model weights are on the GPU and memory-mapped (`file-rss` 64 MB), so the anonymous memory is not the weights: it grows with each request.
 - The journal showed `llama-server` restarting about every 13 minutes, the time it took to fill the VM's memory.
 
-Conclusion: a memory leak in this Ollama version, not a hardware fault. Follow-ups: memory limits and a pinned Ollama version in Phase 5 (Kubernetes restarts the process cleanly at its limit), an `OOMKilled`/restart alert and memory graph in Phase 6, and at least 12 GB RAM for the GPU node in Phase 4.
+The initial diagnosis ruled out a hardware fault and pointed to a memory leak in this version of Ollama. The [Phase 5 re-test](05-gpu-workloads.md#the-phase-3-memory-leak-is-a-cache) traced the increase in memory use to the `llama-server` prompt cache. The VM ran out of RAM before the cache reached its 8 GiB limit.
+
+Phase 4 called for at least 12 GB of RAM on the GPU node. The plan for Phase 5 was to pin the Ollama version and set memory limits so Kubernetes could restart the process cleanly when it reached its limit. Phase 6 would add a memory usage graph and an alert for `OOMKilled` events and restarts.
 
 ## Open items
 
 | Item | Next step |
 | --- | --- |
 | PCIe link at x8 under load | Clean the slot and reseat; low impact if it stays |
-| Ollama `llama-server` memory leak | Phase 5: memory limit, pinned version, re-test; compare with vLLM |
+| Ollama `llama-server` memory growth | Resolved in Phase 5: a prompt cache with an 8 GiB limit, not a leak |
 | Clock cap is not persistent | Phase 5: apply at boot on the GPU node |
 | Driver auto-upgrades from the NVIDIA repository | Phase 5: pin the driver version |
 

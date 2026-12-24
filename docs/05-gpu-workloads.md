@@ -1,7 +1,7 @@
 # Phase 5: GPU workloads on k3s
 
-Status: in progress. The GPU node is sized for hybrid CPU/GPU inference and its
-data disk is mounted and exported to the cluster as local PersistentVolumes.
+Status: in progress. Ollama serves `llama3.1:8b` from the GPU node, with its
+models on the node's data disk. vLLM and llama.cpp are still to come.
 
 ## Design decisions
 
@@ -322,4 +322,50 @@ stress-ng --vm 4 --vm-bytes 26G --vm-method all --verify --timeout 1h --metrics-
 Both were run because Memtest86+ alone had not been enough: the faulty pair
 passed 19 passes of it in Phase 3, and `stress-ng` is what caught it here.
 
-With 32 GB back in the host, this phase resumes at the Ollama deployment.
+After the host was back up to 32 GB of RAM, the same image downloaded
+successfully on 2026-12-24. The 3.39 GB download took 58 seconds, and every
+layer matched its digest. Ollama reported `library=CUDA compute=8.6` and
+loaded all 33 layers of `llama3.1:8b` onto the GPU.
+
+### The Phase 3 memory leak is a cache
+
+In Phase 3, `llama-server` used more memory with each request until the
+kernel killed the process on run 39. On a VM with 7.7 GB of RAM, this
+looked like a memory leak.
+
+The Phase 5 test repeated the same prompt 57 times against a single
+`llama-server` process running Ollama 0.40.15. With the container's memory
+limit set to 12 GiB, anonymous memory use leveled off by run 49.
+
+| Runs     | `llama-server` anonymous memory                |
+| -------- | ---------------------------------------------- |
+| 1        | 572 MiB                                        |
+| 3 to 47  | 936 to 8390 MiB, up about 170 MiB per run      |
+| 49 to 57 | 8613 to 8727 MiB                               |
+
+`llama-server` caches processed prompts in system RAM so it can reuse them
+when a conversation resumes. The logs show that the cache defaults to
+8192 MiB and evicts the oldest entry when it needs space.
+
+```
+srv    load_model: prompt cache is enabled, size limit: 8192 MiB
+srv         alloc:  - making room for prompt cache entry, removing oldest entry
+```
+
+Memory use stabilized as soon as `llama-server` began evicting entries.
+The Phase 3 VM had less RAM than the cache limit, so it ran out of memory
+before eviction could begin.
+
+All 57 requests succeeded. The pod ran without restarting, and the cgroup
+recorded no OOM kills. With its clock capped at 1650 MHz, the GPU sustained
+100 to 114 tokens/s. Temperature peaked at 61 °C and power draw at 267 W.
+
+During long runs, the container's total memory use stays at the 12 GiB
+limit because the kernel uses the remaining space for page cache. The
+kernel can reclaim those pages as needed, so memory alerts should track
+anonymous memory use.
+
+The 30B MoE model needs roughly 10 GB of system RAM for its expert blocks.
+That leaves too little room for the default 8 GiB prompt cache under the
+12 GiB container limit. Before deploying the model, lower the prompt cache
+limit or raise the container's memory limit.
