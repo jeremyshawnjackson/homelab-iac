@@ -9,6 +9,7 @@ locals {
       ip        = var.k3s_server_ip
       gpu       = null
       data_disk = 0
+      startup   = { order = 2, up_delay = 20 }
       tags      = ["homelab", "k3s", "server"]
     }
     "gpu-node" = {
@@ -18,6 +19,7 @@ locals {
       ip        = var.gpu_node_ip
       gpu       = var.gpu_mapping
       data_disk = 200
+      startup   = { order = 1, up_delay = 30 }
       tags      = ["homelab", "k3s", "gpu"]
     }
   }
@@ -30,6 +32,16 @@ resource "proxmox_virtual_environment_vm" "k3s" {
   node_name = var.node
   vm_id     = each.value.vm_id
   tags      = each.value.tags
+
+  # The GPU node boots first, while the host is empty: vfio claims its 20 GB at
+  # once, and the start fails if the host cannot produce it. The k3s agent
+  # retries until the server is up. mgmt follows as order 3.
+  on_boot = true
+
+  startup {
+    order    = each.value.startup.order
+    up_delay = each.value.startup.up_delay
+  }
 
   scsi_hardware = "virtio-scsi-single"
   machine       = "q35"

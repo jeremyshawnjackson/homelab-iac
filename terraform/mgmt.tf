@@ -4,6 +4,13 @@ resource "proxmox_virtual_environment_vm" "mgmt" {
   vm_id     = 200
   tags      = ["homelab", "mgmt"]
 
+  # Last, after the cluster nodes. See the start order in k3s.tf.
+  on_boot = true
+
+  startup {
+    order = 3
+  }
+
   scsi_hardware = "virtio-scsi-single"
 
   clone {
