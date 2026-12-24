@@ -2,13 +2,13 @@
 
 A self-hosted home services platform built as code: Proxmox on bare metal, Terraform-provisioned VMs, k3s with GitOps deployment, a GPU-accelerated local LLM, and Prometheus/Grafana observability.
 
-Status: in progress. Phases 1–4 complete: a two-node k3s cluster runs on Terraform-provisioned VMs with the RTX 3080 passed through to the GPU node, Argo CD reconciles the cluster against this repository, and `vzdump` writes nightly VM backups to the NAS.
+Status: in progress. Phases 1–5 complete: a two-node k3s cluster runs on Terraform-provisioned VMs with the RTX 3080 passed through to the GPU node, Argo CD reconciles the cluster against this repository, Ollama serves Llama 3.1 8B from the GPU with vLLM on standby, and `vzdump` writes nightly VM backups to the NAS.
 
 The design is deliberately heavier than the workload needs. A handful of self-hosted services would run on one machine with `docker compose`. Running them on a GitOps-reconciled k3s cluster with a passed-through GPU and a full observability stack is the exercise itself: the goal is hands-on operation of the patterns production environments actually use, at a scale where a node can be destroyed and rebuilt on a weekday evening.
 
 ## Architecture
 
-Three VMs run on the one host, and two of them form the k3s cluster. The server runs the control plane and stays schedulable, which is k3s's default and differs from a kubeadm control plane. The GPU node is tainted, so only workloads that explicitly tolerate the taint land on the card. `mgmt` sits outside the cluster: it holds `kubectl` and ran the one-time Argo CD bootstrap, so losing it costs a convenience rather than capacity. Workloads marked _planned_ arrive in phases 5 and 6.
+Three VMs run on the one host, and two of them form the k3s cluster. The server runs the control plane and stays schedulable, which is k3s's default and differs from a kubeadm control plane. The GPU node is tainted, so only workloads that explicitly tolerate the taint land on the card. `mgmt` sits outside the cluster: it holds `kubectl` and ran the one-time Argo CD bootstrap, so losing it costs a convenience rather than capacity. Workloads marked _planned_ arrive in phase 6.
 
 Two reconciliation loops with different scopes. Ansible is pushed by a human and owns the host and the VMs down to the OS. Argo CD is pulled by the cluster, continuously, and owns everything inside it, including workloads scheduled onto the GPU node. Neither reaches into the other's territory.
 
@@ -48,7 +48,7 @@ flowchart TB
 | 2   | Terraform provisioning with a least-privilege API token                                     | Done    | [02-terraform.md](docs/02-terraform.md)             |
 | 3   | GPU hardware validation and passthrough (gate)                                              | Done    | [03-gpu-passthrough.md](docs/03-gpu-passthrough.md) |
 | 4   | Ansible + k3s, GitOps bootstrap, nightly VM backups to NAS                                  | Done    | [04-ansible-k3s.md](docs/04-ansible-k3s.md)         |
-| 5   | GPU workloads on k3s, including the NVIDIA stack, local inference (Ollama and vLLM), and secrets management | In progress | [05-gpu-workloads.md](docs/05-gpu-workloads.md)     |
+| 5   | GPU workloads on k3s, including the NVIDIA stack, local inference (Ollama and vLLM), and secrets management | Done    | [05-gpu-workloads.md](docs/05-gpu-workloads.md)     |
 | 6   | Cluster DNS, observability, and the first real SLO                                          | Planned |                                                     |
 | 7   | CI with progressive delivery, automated rollback, automated dependency updates              | Planned |                                                     |
 | 8   | Backups, restore drills, failure drills, postmortems                                        | Planned |                                                     |

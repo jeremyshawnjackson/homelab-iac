@@ -279,5 +279,5 @@ Recorded rather than silently carried.
 | Backups cover VMs, not in-cluster state                    | A restored VM is not a restored application                               | Phase 8      |
 | The hypervisor can delete its own backups                  | Ransomware reaches both; immutability or a pull-based copy is the fix     | Phase 8      |
 | Host keys change on every rebuild                          | Manual intervention per rebuild; SSH certificates are the fleet answer    | Backlog      |
-| The GPU node's 200 GB data disk is part of the VM resource | `terraform -replace` destroys it, and it will hold the model library      | Phase 5      |
+| The GPU node's 200 GB data disk is part of the VM resource | `terraform -replace` destroys it, and it holds the model library          | Phase 8      |
 | Argo CD UI has no DNS or trusted certificate               | Reachable only through `kubectl port-forward`                             | Backlog      |

@@ -1,6 +1,6 @@
 # Phase 5: GPU workloads on k3s
 
-Status: in progress. Ollama serves `llama3.1:8b` from the GPU node and is the
+Status: complete. Ollama serves `llama3.1:8b` from the GPU node and is the
 default runtime. vLLM is deployed next to it at 0 replicas, tested and measured
 (section 7). There is one GPU, so only one of them runs at a time.
 
