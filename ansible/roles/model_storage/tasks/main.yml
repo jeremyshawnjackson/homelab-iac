@@ -87,7 +87,7 @@
     opts: -m 1
 
 # No nofail. If this disk is absent the node must not boot into a state where
-# the local PV paths resolve to empty directories on the 32 GB OS disk and
+# the local PV paths resolve to empty directories on the OS disk and
 # Kubernetes starts filling it. A VM that stops at the console is the louder
 # and more recoverable of the two failures.
 - name: Mount the model library

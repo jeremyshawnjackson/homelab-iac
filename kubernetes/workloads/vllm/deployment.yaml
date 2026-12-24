@@ -64,9 +64,9 @@ spec:
             requests:
               cpu: 500m
               memory: 4Gi
-            # Measured peak is 3.7 GiB of anonymous memory, while the weights
-            # load. Usage sits at the limit anyway, because the rest fills with
-            # page cache from the weights, which the kernel can reclaim.
+            # Measured peak is 3.6 GiB of anonymous memory, during the first
+            # start, and 3.2 GiB after that. Total usage reaches the limit
+            # anyway: the rest is page cache, which the kernel can reclaim.
             limits:
               memory: 6Gi
               nvidia.com/gpu: 1

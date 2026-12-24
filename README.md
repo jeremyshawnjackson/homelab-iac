@@ -25,7 +25,7 @@ flowchart TB
     subgraph k3s["k3s cluster"]
       direction LR
       srv["k3s server VM<br/>control plane, schedulable<br/>Argo CD · observability (planned)"]
-      gpu["GPU node VM<br/>RTX 3080 via VFIO, tainted<br/>Ollama / vLLM, DCGM (planned)"]
+      gpu["GPU node VM<br/>RTX 3080 via VFIO, tainted<br/>Ollama / vLLM · DCGM exporter"]
     end
   end
 

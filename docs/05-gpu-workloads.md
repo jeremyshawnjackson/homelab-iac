@@ -1,13 +1,16 @@
 # Phase 5: GPU workloads on k3s
 
-Status: in progress. Ollama serves `llama3.1:8b` from the GPU node, with its
-models on the node's data disk. Support for vLLM is planned.
+Status: in progress. Ollama serves `llama3.1:8b` from the GPU node and is the
+default runtime. vLLM is deployed next to it at 0 replicas, tested and measured
+(section 7). There is one GPU, so only one of them runs at a time.
 
 ## Design decisions
 
 | Decision               | Choice                                           | Why                                                                                                      |
 | ---------------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
-| GPU node memory        | 20 GB, ballooning off                            | The original 30B model is out of scope. The allocation stays at 20 GB pending vLLM tests (section 1)   |
+| GPU node memory        | 20 GB, ballooning off                            | Sized for a 30B model that is now out of scope. The measurements support 16 GB (section 1)               |
+| Inference runtime      | Ollama by default, vLLM on standby               | One GPU, and the device plugin gives it to one pod at a time. A swap is one commit (section 7)           |
+| Container images       | On the OS disk, 64 GB on the GPU node            | They stay on the SSD, and vLLM's image takes about 34 GB once unpacked (section 2)                       |
 | Model library location | Local volumes on the GPU node's data disk        | Weights are a reproducible cache; a network dependency on the pod start path costs more than it returns  |
 | Disk identity          | GPT partition name                               | `/dev/sdb` is whatever the kernel enumerated this boot; `by-partlabel` survives reordering and rebuilds  |
 | Volume binding         | `WaitForFirstConsumer`                           | A local volume is reachable from one machine, so the bind must follow the scheduler rather than lead it  |
@@ -28,7 +31,7 @@ two VMs are sized around that reservation.
 
 | VM           | Memory | Notes                                       |
 | ------------ | ------ | ------------------------------------------- |
-| `gpu-node`   | 20 GB  | Pinned by VFIO. Reassess after vLLM tests   |
+| `gpu-node`   | 20 GB  | Pinned by VFIO. 16 GB is enough, see below  |
 | `k3s-server` | 6 GB   | Control plane, Argo CD, observability stack |
 | `mgmt`       | 2 GB   | Ansible and `kubectl`, no workload          |
 
@@ -42,9 +45,19 @@ Phase 5 now focuses on models that fit entirely in the GPU's 10 GB of VRAM.
 That rules out the 30B model and removes the only planned use for llama.cpp,
 which was to split inference between the CPU and GPU.
 
-The GPU node will keep its 20 GB allocation until tests establish how much
-memory vLLM needs. A smaller allocation will likely be enough, freeing up
-memory for the observability stack.
+The tests put the requirement well below 20 GB. Only one runtime runs at a
+time, and the larger of the two is Ollama, not vLLM:
+
+| Use                                       | Memory  |
+| ----------------------------------------- | ------- |
+| Ollama, with its 8 GiB prompt cache full  | 8.7 GiB |
+| vLLM, peak during its first start         | 3.6 GiB |
+| OS, k3s agent and GPU Operator pods       | 1.4 GiB |
+
+At 16 GB the node would hold Ollama's 12 GiB limit and the system, with 5 to
+6 GiB left for page cache in normal use. That frees 4 GB for the observability
+stack. Going lower would mean capping Ollama's prompt cache first. The
+allocation is still 20 GB; the change has not been made.
 
 Ballooning is off everywhere, which has a consequence worth stating: QEMU's
 resident size is a high-water mark. Without a balloon driver a guest that frees
@@ -64,7 +77,7 @@ qm start 202 && sleep 30 && qm start 201 && sleep 20 && qm start 200
 
 ## 2. Where the model library lives
 
-The GPU node carries a 200 GB disk on the host's SSHD, separate from the 32 GB
+The GPU node carries a 200 GB disk on the host's SSHD, separate from the 64 GB
 OS disk on the SSD. The question this phase settles is whether the model
 library belongs there or on the NAS over NFS.
 
@@ -104,8 +117,8 @@ in the role carry reasoning worth keeping:
   volume does not need, and 5% of 200 GB is ~8 GB.
 - The mount has no `nofail`. If the disk is absent, the node must not boot into
   a state where the local volume paths resolve to empty directories on the
-  32 GB OS disk and Kubernetes begins filling it. A VM that stops at the
-  console is the louder and more recoverable of the two failures.
+  OS disk and Kubernetes begins filling it. A VM that stops at the console is
+  the louder and more recoverable of the two failures.
 
 ext4 rather than XFS: XFS's advantage on large files comes from parallel
 allocation across allocation groups, which pays off on fast multi-queue
@@ -139,11 +152,41 @@ filesystem, so neither figure is enforced and either can fill the disk. Real
 isolation would mean a logical volume per PV, which buys enforcement at the
 cost of fixing the split at format time.
 
+### Why the OS disk is 64 GB
+
+Container images live on the OS disk. vLLM's image is 10 GB compressed, and
+containerd keeps the compressed layers as well as the unpacked files, so it
+takes about 34 GB. The original 32 GB disk had 17 GB free.
+
+Moving containerd to the data disk would have avoided the resize, but put every
+image on the slower SSHD, next to the weights. Growing the SSD disk was the
+smaller change. Terraform resizes the virtual disk; the partition and the
+filesystem were then grown online:
+
+```bash
+sudo growpart /dev/sda 1
+sudo resize2fs /dev/sda1
+```
+
+With both runtimes' images present, `/` is 79% full with 14 GB free, so a new
+vLLM image does not fit next to the old one. Before a version bump, set vLLM to
+0 replicas and remove the old image on `gpu-node`:
+
+```bash
+sudo k3s crictl rmi docker.io/vllm/vllm-openai:v0.35.0
+```
+
+By default the kubelet also deletes unused images once the disk is 85% full, and
+the standby runtime's image counts as unused. The cost is another download.
+
 ## 3. Secrets
 
-Llama 3.1 is gated, so pulling its weights needs a Hugging Face token inside
-the cluster. Downloading by hand would avoid the problem at the cost of making
-a rebuild unreproducible, which is the property this repository exists to have.
+Meta's own Llama 3.1 repositories are gated, so pulling from them needs a
+Hugging Face token inside the cluster. The 4-bit build vLLM serves is a
+community conversion that is not gated, so nothing deployed today depends on
+the token. It stays for gated models. Downloading by hand would avoid the
+problem at the cost of making a rebuild unreproducible, which is the property
+this repository exists to have.
 
 A Kubernetes `Secret` is base64, not encryption, so committing one publishes
 it. The two candidates for fixing that are Sealed Secrets and SOPS.
@@ -398,3 +441,93 @@ anonymous memory use.
 With the prompt cache full, Ollama's two processes used about 8.7 GiB of
 anonymous memory in total. That leaves enough room under the 12 GiB
 container limit for models that fit entirely in VRAM.
+
+## 7. vLLM
+
+vLLM 0.35.0 serves a 4-bit AWQ build of Llama 3.1 8B as `llama-3.1-8b`, through
+an OpenAI-compatible API on port 8000. Ollama is the simpler runtime for one
+user. vLLM is here for concurrency: it batches requests, so total throughput
+grows with the number of clients.
+
+All figures below were measured on 2026-12-24 with the GPU clock capped at
+1650 MHz. The client ran on `k3s-server`, so it did not compete with vLLM for
+CPU.
+
+### Startup
+
+| Start                          | Container start to ready | Notes                                    |
+| ------------------------------ | ------------------------ | ---------------------------------------- |
+| First                          | 3 min 12 s               | Includes 88 s downloading the weights    |
+| Restart, weights in page cache | 1 min 30 s               | Weights load in 6 s                      |
+| Restart, page cache empty      | 2 min 19 s               | Weights load in 38 s. Close to a reboot  |
+
+The first start also spent 4 min 37 s pulling the image. About 30 s of every
+start is `torch.compile`. Its cache is inside the container, not on the volume,
+so it is rebuilt each time.
+
+### Throughput
+
+Each request had an 84-token prompt and generated 512 tokens. Every prompt was
+unique, so the prefix cache could not help.
+
+| Concurrent requests | Total tokens/s | Tokens/s per request | Median time to first token |
+| ------------------- | -------------- | -------------------- | -------------------------- |
+| 1                   | 117            | 118                  | 0.04 s                     |
+| 2                   | 229            | 116                  | 0.07 s                     |
+| 4                   | 440            | 113                  | 0.12 s                     |
+| 8                   | 826            | 108                  | 0.21 s                     |
+| 16                  | 1489           | 99                   | 0.40 s                     |
+
+At 16 concurrent requests, total throughput is 12.8 times that of one request,
+and each request still runs at 84% of its solo speed.
+
+For a single request the two runtimes are close: Ollama generated 114 to 115
+tokens/s right after these tests, and 100 to 115 across all Phase 5 runs. It is
+not a like-for-like comparison. Ollama runs a Q4_K_M GGUF file and vLLM an AWQ
+INT4 build, which are different 4-bit formats with different output quality.
+Ollama was not tested with concurrent requests.
+
+### Memory
+
+| Resource                   | Measured                                     |
+| -------------------------- | -------------------------------------------- |
+| VRAM                       | 7,841 MiB when ready, 8,129 MiB at most      |
+| KV cache                   | 1.88 GiB, 15,360 tokens                      |
+| Anonymous memory, peak     | 3.6 GiB, during the first start              |
+| Anonymous memory, loaded   | 3.2 GiB, no growth under load                |
+
+The memory limit is 6 GiB. Startup and throughput were tested again under it,
+with the same speed and no OOM kills.
+
+The KV cache is the real limit on concurrency. All running requests share its
+15,360 tokens, which is fewer than two full 8,192-token contexts. With
+2,554-token prompts, about five requests ran at once and the rest queued:
+
+| Concurrent requests | Total tokens/s | Median time to first token | Failed |
+| ------------------- | -------------- | -------------------------- | ------ |
+| 4                   | 179            | 2.1 s                      | 0      |
+| 16                  | 181            | 15.8 s                     | 0      |
+
+Many short requests suit this card. Many long ones only make a longer queue.
+
+### Swapping runtimes
+
+Change both replica counts in one commit:
+
+| File                                          | Ollama active | vLLM active   |
+| --------------------------------------------- | ------------- | ------------- |
+| `kubernetes/workloads/ollama/deployment.yaml` | `replicas: 1` | `replicas: 0` |
+| `kubernetes/workloads/vllm/deployment.yaml`   | `replicas: 0` | `replicas: 1` |
+
+After the push, Argo CD applies it at its next poll. To apply it right away, on
+`mgmt`:
+
+```bash
+kubectl -n argocd annotate application ollama vllm argocd.argoproj.io/refresh=normal --overwrite
+kubectl -n inference get pods -w
+```
+
+`kubectl scale` does not work for this, because Argo CD puts the count from Git
+back. The new pod may show `FailedScheduling` for a moment, until the old one
+releases the GPU. Ollama is ready within seconds, but its first request waits
+about 74 s for the model to load from disk.
