@@ -26,5 +26,5 @@ guest_power_shutdown_timeout: 180
 guest_power_force_stop: false
 
 # How long to wait for a started guest's SSH port. The GPU node is the slow
-# one: vfio pins and zeroes 20 GB before the guest's firmware runs.
+# one: vfio pins and zeroes 16 GB before the guest's firmware runs.
 guest_power_boot_timeout: 300

@@ -16,7 +16,7 @@ locals {
     "gpu-node" = {
       vm_id     = 202
       cores     = 4
-      memory    = 20480
+      memory    = 16384
       ip        = var.gpu_node_ip
       gpu       = var.gpu_mapping
       os_disk   = 64
@@ -35,7 +35,7 @@ resource "proxmox_virtual_environment_vm" "k3s" {
   vm_id     = each.value.vm_id
   tags      = each.value.tags
 
-  # The GPU node boots first, while the host is empty: vfio claims its 20 GB at
+  # The GPU node boots first, while the host is empty: vfio claims its 16 GB at
   # once, and the start fails if the host cannot produce it. The k3s agent
   # retries until the server is up. mgmt follows as order 3.
   on_boot = true
@@ -69,7 +69,7 @@ resource "proxmox_virtual_environment_vm" "k3s" {
 
   # Ballooning is incompatible with passthrough, and vfio pins the whole guest
   # address space anyway: a GPU node's memory is resident from boot rather than
-  # allocated on demand. The GPU node's 20 GB is therefore a hard reservation
+  # allocated on demand. The GPU node's 16 GB is therefore a hard reservation
   # against the host's 32 GB, which is what sizes the other two nodes.
   memory {
     dedicated = each.value.memory

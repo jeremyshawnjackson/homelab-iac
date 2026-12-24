@@ -8,7 +8,7 @@ default runtime. vLLM is deployed next to it at 0 replicas, tested and measured
 
 | Decision               | Choice                                           | Why                                                                                                      |
 | ---------------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
-| GPU node memory        | 20 GB, ballooning off                            | Sized for a 30B model that is now out of scope. The measurements support 16 GB (section 1)               |
+| GPU node memory        | 16 GB, ballooning off                            | Sized from measurements: Ollama's 12 GiB limit plus the system (section 1)                               |
 | Inference runtime      | Ollama by default, vLLM on standby               | One GPU, and the device plugin gives it to one pod at a time. A swap is one commit (section 7)           |
 | Container images       | On the OS disk, 64 GB on the GPU node            | They stay on the SSD, and vLLM's image takes about 34 GB once unpacked (section 2)                       |
 | Model library location | Local volumes on the GPU node's data disk        | Weights are a reproducible cache; a network dependency on the pod start path costs more than it returns  |
@@ -31,7 +31,7 @@ two VMs are sized around that reservation.
 
 | VM           | Memory | Notes                                       |
 | ------------ | ------ | ------------------------------------------- |
-| `gpu-node`   | 20 GB  | Pinned by VFIO. 16 GB is enough, see below  |
+| `gpu-node`   | 16 GB  | Pinned by VFIO. Sized from measurements     |
 | `k3s-server` | 6 GB   | Control plane, Argo CD, observability stack |
 | `mgmt`       | 2 GB   | Ansible and `kubectl`, no workload          |
 
@@ -45,8 +45,8 @@ Phase 5 now focuses on models that fit entirely in the GPU's 10 GB of VRAM.
 That rules out the 30B model and removes the only planned use for llama.cpp,
 which was to split inference between the CPU and GPU.
 
-The tests put the requirement well below 20 GB. Only one runtime runs at a
-time, and the larger of the two is Ollama, not vLLM:
+The tests put the requirement well below 20 GB, so the node now has 16 GB. Only
+one runtime runs at a time, and the larger of the two is Ollama, not vLLM:
 
 | Use                                       | Memory  |
 | ----------------------------------------- | ------- |
@@ -54,19 +54,19 @@ time, and the larger of the two is Ollama, not vLLM:
 | vLLM, peak during its first start         | 3.6 GiB |
 | OS, k3s agent and GPU Operator pods       | 1.4 GiB |
 
-At 16 GB the node would hold Ollama's 12 GiB limit and the system, with 5 to
-6 GiB left for page cache in normal use. That frees 4 GB for the observability
-stack. Going lower would mean capping Ollama's prompt cache first. The
-allocation is still 20 GB; the change has not been made.
+16 GB holds Ollama's 12 GiB limit and the system. With the prompt cache full,
+that leaves 5 to 6 GiB for page cache. The 4 GB this frees on the host is for
+the observability stack. Going lower would mean capping Ollama's prompt cache
+first.
 
 Ballooning is off everywhere, which has a consequence worth stating: QEMU's
 resident size is a high-water mark. Without a balloon driver a guest that frees
 memory keeps those pages as page cache, so they stay faulted in and the
 hypervisor never gets them back. Steady-state host usage is therefore the sum
-of the allocations plus roughly 1.7 GB of QEMU and Proxmox overhead, near 29.7
+of the allocations plus roughly 1.7 GB of QEMU and Proxmox overhead, near 25.7
 of the 31 GiB available.
 
-The pressure point is starting the GPU node, where VFIO demands all 20 GB at
+The pressure point is starting the GPU node, where VFIO demands all 16 GB at
 once and the start fails if the host cannot produce it. After a full shutdown
 the nodes are started GPU first, while the host is empty. The k3s agent retries
 its connection, so it does not matter that the server is not up yet.
@@ -164,9 +164,13 @@ smaller change. Terraform resizes the virtual disk; the partition and the
 filesystem were then grown online:
 
 ```bash
+findmnt -no SOURCE /    # /dev/sda1 on that boot
 sudo growpart /dev/sda 1
 sudo resize2fs /dev/sda1
 ```
+
+Check the name first. After the next reboot the two disks had swapped, and
+`/dev/sda` was the model library.
 
 With both runtimes' images present, `/` is 79% full with 14 GB free, so a new
 vLLM image does not fit next to the old one. Before a version bump, set vLLM to
