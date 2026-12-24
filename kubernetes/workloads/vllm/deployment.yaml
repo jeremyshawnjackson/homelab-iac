@@ -64,8 +64,11 @@ spec:
             requests:
               cpu: 500m
               memory: 4Gi
+            # Measured peak is 3.7 GiB of anonymous memory, while the weights
+            # load. Usage sits at the limit anyway, because the rest fills with
+            # page cache from the weights, which the kernel can reclaim.
             limits:
-              memory: 12Gi
+              memory: 6Gi
               nvidia.com/gpu: 1
           volumeMounts:
             - name: huggingface-cache
