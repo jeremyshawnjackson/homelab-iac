@@ -1,0 +1,15 @@
+# Bound by name for the reason given in the Ollama claim: the class has two
+# volumes, and either would satisfy the request.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: huggingface-cache
+  namespace: inference
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: model-library
+  volumeName: model-library-huggingface
+  resources:
+    requests:
+      storage: 120Gi

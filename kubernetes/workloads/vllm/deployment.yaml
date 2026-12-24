@@ -1,0 +1,106 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm
+  namespace: inference
+spec:
+  # Standby. There is one GPU and Ollama holds it, so at most one of the two
+  # Deployments can have a replica. To swap them, set this to 1 and Ollama's to
+  # 0 in the same commit: Argo CD reverts a change made with kubectl scale.
+  replicas: 0
+  # One GPU and one ReadWriteOnce volume, as for Ollama.
+  strategy:
+    type: Recreate
+  # The first start pulls a 10 GB image and 5.7 GB of weights, which takes
+  # longer than the default 10 minutes.
+  progressDeadlineSeconds: 3600
+  selector:
+    matchLabels:
+      app: vllm
+  template:
+    metadata:
+      labels:
+        app: vllm
+    spec:
+      runtimeClassName: nvidia
+      # Kubernetes would otherwise inject VLLM_PORT=tcp://... for the Service
+      # named vllm, and vLLM reads VLLM_PORT as its own port setting.
+      enableServiceLinks: false
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Equal
+          value: present
+          effect: NoSchedule
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.35.0
+          command: ["vllm", "serve"]
+          args:
+            # Llama 3.1 8B is 16 GB at 16-bit, so a 4-bit build is what fits in
+            # 10 GB. Pinned to a commit, because a Hugging Face branch can move.
+            - hugging-quants/Meta-Llama-3.1-8B-Instruct-AWQ-INT4
+            - --revision=db1f81ad4b8c7e39777509fac66c652eb0a52f91
+            - --served-model-name=llama-3.1-8b
+            # vLLM claims this share of VRAM at startup and gives whatever the
+            # weights leave to the KV cache, which all requests share.
+            - --gpu-memory-utilization=0.90
+            - --max-model-len=8192
+            - --max-num-seqs=16
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            # This build is not gated. The token is for the gated originals and
+            # for authenticated download limits.
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: huggingface
+                  key: token
+            # Usage reporting to the vLLM project is on by default.
+            - name: VLLM_NO_USAGE_STATS
+              value: "1"
+          resources:
+            requests:
+              cpu: 500m
+              memory: 4Gi
+            limits:
+              memory: 12Gi
+              nvidia.com/gpu: 1
+          volumeMounts:
+            - name: huggingface-cache
+              mountPath: /root/.cache/huggingface
+            - name: shm
+              mountPath: /dev/shm
+          # Covers the model download, loading from disk and compilation.
+          # Readiness and liveness only start once this has passed.
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 180
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 5
+      volumes:
+        - name: huggingface-cache
+          persistentVolumeClaim:
+            claimName: huggingface-cache
+        # vLLM's processes exchange data through shared memory, and the default
+        # /dev/shm in a container is 64 MB.
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Gi
