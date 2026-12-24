@@ -115,6 +115,38 @@
       did not build: check dkms status against {{ ansible_kernel }} and
       /var/lib/dkms/nvidia*/*/build/make.log.
 
+# The clock range is runtime state in the driver, so it is lost at a reboot
+# and whenever the driver unloads. The persistence daemon is what keeps the
+# driver loaded while nothing is using the card. Requires= starts it, and also
+# restarts this unit when the daemon restarts, which sets the range again.
+- name: Write the clock cap unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/gpu-clock-cap.service
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Cap the GPU core clock
+      Requires=nvidia-persistenced.service
+      After=nvidia-persistenced.service
+      Before=k3s-agent.service
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/bin/nvidia-smi -lgc {{ gpu_clock_min_mhz }},{{ gpu_clock_max_mhz }}
+      ExecStop=/usr/bin/nvidia-smi -rgc
+
+      [Install]
+      WantedBy=multi-user.target
+  notify: Restart gpu-clock-cap
+
+- name: Apply the clock cap now and at every boot
+  ansible.builtin.systemd_service:
+    name: gpu-clock-cap
+    state: started
+    enabled: true
+    daemon_reload: true
+
 # ---------------------------------------------------------------------------
 # Layer 2: the container toolkit.
 #

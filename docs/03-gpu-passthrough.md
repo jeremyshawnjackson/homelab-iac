@@ -212,7 +212,7 @@ sudo nvidia-smi -lgc 210,1650    # chosen setting; reset with: sudo nvidia-smi -
 - Under the 280 W power limit the clock moved between 1680 and 1710 MHz and jumped to 1950 MHz at the end of each job; the clock cap held a flat 1650 MHz.
 - Cutting core clock ~15% cost under 3% of speed: token generation is bound by memory bandwidth, not compute.
 - `prompt eval rate` was ignored: the ~20-token prompt is too short to measure prompt processing.
-- The clock cap is a runtime setting and doesn't survive a reboot; Phase 5 applies it at boot on the GPU node.
+- The clock cap is a runtime setting and doesn't survive a reboot; on the GPU node, `roles/gpu_runtime` applies it at boot (Phase 5).
 
 ## 10. Sustained load test
 
@@ -252,7 +252,7 @@ Phase 4 called for at least 12 GB of RAM on the GPU node. The plan for Phase 5 w
 | --- | --- |
 | PCIe link at x8 under load | Clean the slot and reseat; low impact if it stays |
 | Ollama `llama-server` memory growth | Resolved in Phase 5: a prompt cache with an 8 GiB limit, not a leak |
-| Clock cap is not persistent | Phase 5: apply at boot on the GPU node |
+| Clock cap is not persistent | Resolved in Phase 5: a systemd unit from `roles/gpu_runtime` applies it at boot |
 | Driver auto-upgrades from the NVIDIA repository | Phase 5: pin the driver version |
 
 ## Lessons

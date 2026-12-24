@@ -39,6 +39,12 @@ cuda_repo_uri: 'https://developer.download.nvidia.com/compute/cuda/repos/debian1
 # stops an installed node drifting; the version here only governs a rebuild.
 nvidia_driver_version: '620.70.06-1'
 
+# Core clock range. At 1650 MHz the card draws 27% less power for 2.8% less
+# speed, because token generation is bound by memory bandwidth. Measured in
+# docs/03-gpu-passthrough.md, section 9.
+gpu_clock_min_mhz: 210
+gpu_clock_max_mhz: 1650
+
 # The container toolkit generates the CDI spec that tells containerd which
 # device nodes and driver libraries to inject into a container.
 nvidia_toolkit_version: '1.20.1-1'

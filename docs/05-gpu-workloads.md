@@ -206,6 +206,18 @@ starts and writes a matching handler into its containerd config template. It
 does that at startup only, so a toolkit installed afterwards stays invisible
 until the agent restarts.
 
+### The clock cap
+
+Phase 3 settled on a 1650 MHz core clock: 27% less power for 2.8% less speed.
+The driver holds that range as runtime state, so `gpu_runtime` installs a
+systemd unit, `gpu-clock-cap`, that sets it at boot before k3s starts. The
+range is `gpu_clock_min_mhz` and `gpu_clock_max_mhz` in
+`group_vars/k3s_gpu.yml`.
+
+The range is also lost if the driver unloads, which it can do whenever nothing
+has the card open. The unit therefore requires `nvidia-persistenced`, which
+keeps the driver loaded, and is restarted along with it.
+
 ### What the Operator is for
 
 A single node with a single card does not need an operator. The device plugin
