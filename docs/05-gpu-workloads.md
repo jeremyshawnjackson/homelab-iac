@@ -1,20 +1,20 @@
 # Phase 5: GPU workloads on k3s
 
 Status: in progress. Ollama serves `llama3.1:8b` from the GPU node, with its
-models on the node's data disk. vLLM and llama.cpp are still to come.
+models on the node's data disk. Support for vLLM is planned.
 
 ## Design decisions
 
 | Decision               | Choice                                           | Why                                                                                                      |
 | ---------------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
-| GPU node memory        | 20 GB, ballooning off                            | A 30B MoE at Q4 holds ~18.6 GB of weights against 10 GB of VRAM, so the expert blocks live in system RAM |
+| GPU node memory        | 20 GB, ballooning off                            | The original 30B model is out of scope. The allocation stays at 20 GB pending vLLM tests (section 1)   |
 | Model library location | Local volumes on the GPU node's data disk        | Weights are a reproducible cache; a network dependency on the pod start path costs more than it returns  |
 | Disk identity          | GPT partition name                               | `/dev/sdb` is whatever the kernel enumerated this boot; `by-partlabel` survives reordering and rebuilds  |
 | Volume binding         | `WaitForFirstConsumer`                           | A local volume is reachable from one machine, so the bind must follow the scheduler rather than lead it  |
 | Reclaim policy         | `Retain`                                         | Deleting a PVC must not delete the library                                                               |
 | Secrets in Git         | SOPS with age                                    | Encrypts values and leaves structure readable, and works outside Kubernetes as well as inside it         |
 | Argo CD integration    | Config Management Plugin sidecar                 | Keeps the pinned upstream manifest intact; the plugin arrives as one patch rather than a fork            |
-| Runtime namespace      | One `inference` namespace                        | A PVC is namespaced, so runtimes sharing the Hugging Face cache volume must share a namespace            |
+| Runtime namespace      | One `inference` namespace                        | Volume claims and Secrets are namespace-scoped, so both runtimes share a namespace with the claims and token |
 | Driver packages        | `nvidia-kernel-open-dkms` + `nvidia-driver-cuda` | The metapackages pull a display stack onto a headless node: 207 packages against 66                      |
 | Driver and toolkit     | Ansible on the node, not the Operator            | k3s writes its own containerd configuration; two systems managing one file is the conflict to avoid      |
 | Node labels            | GPU Feature Discovery                            | `nvidia.com/` belongs to one owner, and GFD derives the labels from the hardware                         |
@@ -28,9 +28,23 @@ two VMs are sized around that reservation.
 
 | VM           | Memory | Notes                                       |
 | ------------ | ------ | ------------------------------------------- |
-| `gpu-node`   | 20 GB  | Pinned by VFIO. Sized for MoE expert blocks |
+| `gpu-node`   | 20 GB  | Pinned by VFIO. Reassess after vLLM tests   |
 | `k3s-server` | 6 GB   | Control plane, Argo CD, observability stack |
 | `mgmt`       | 2 GB   | Ansible and `kubectl`, no workload          |
+
+The original 20 GB allocation allowed for a 30B mixture-of-experts model.
+About half of its 18.6 GB of weights would have to stay in system RAM,
+leaving four CPU cores and DDR4-2133 memory to handle part of the inference
+workload. At the load rate measured in section 2, the model would take
+four to five minutes to start.
+
+Phase 5 now focuses on models that fit entirely in the GPU's 10 GB of VRAM.
+That rules out the 30B model and removes the only planned use for llama.cpp,
+which was to split inference between the CPU and GPU.
+
+The GPU node will keep its 20 GB allocation until tests establish how much
+memory vLLM needs. A smaller allocation will likely be enough, freeing up
+memory for the observability stack.
 
 Ballooning is off everywhere, which has a consequence worth stating: QEMU's
 resident size is a high-water mark. Without a balloon driver a guest that frees
@@ -54,12 +68,16 @@ The GPU node carries a 200 GB disk on the host's SSHD, separate from the 32 GB
 OS disk on the SSD. The question this phase settles is whether the model
 library belongs there or on the NAS over NFS.
 
-|                          | Local disk      | NFS from the NAS                     |
-| ------------------------ | --------------- | ------------------------------------ |
-| Sequential read          | ~190 MB/s       | ~110 MB/s, capped by the 1 Gb/s link |
-| Cold load, 18.6 GB model | ~100 s          | ~170 s                               |
-| Survives node loss       | No              | Yes                                  |
-| Pod start depends on     | The node itself | The node and the NAS                 |
+|                           | Local disk      | NFS from the NAS                     |
+| ------------------------- | --------------- | ------------------------------------ |
+| Sequential read           | ~190 MB/s       | ~110 MB/s, capped by the 1 Gb/s link |
+| Est. read time for 4.9 GB | ~26 s           | ~45 s                                |
+| Survives node loss        | No              | Yes                                  |
+| Pod start depends on      | The node itself | The node and the NAS                 |
+
+After a reboot, `llama3.1:8b` took 73 seconds to load from the local disk.
+That works out to about 67 MB/s, well below the disk's sequential read
+speed of 190 MB/s.
 
 The argument that usually decides this is survivability, and here it carries
 less weight than it appears to. Model weights are a reproducible cache: losing
@@ -101,11 +119,11 @@ Two directories on the one filesystem, each a `PersistentVolume` in the
 | Volume                      | Path                          | Consumers               |
 | --------------------------- | ----------------------------- | ----------------------- |
 | `model-library-ollama`      | `/var/lib/models/ollama`      | Ollama's own blob store |
-| `model-library-huggingface` | `/var/lib/models/huggingface` | vLLM and llama.cpp      |
+| `model-library-huggingface` | `/var/lib/models/huggingface` | vLLM                    |
 
 The split follows the distribution model rather than the runtime. Ollama serves
-models from its own registry and keeps its own layout; vLLM and llama.cpp both
-read the Hugging Face cache, so they share one volume.
+models from its own registry and stores them in its own directory layout.
+vLLM reads models from the Hugging Face cache.
 
 `volumeBindingMode: WaitForFirstConsumer` is what makes a local volume safe.
 Binding immediately would claim a PV before the scheduler has chosen a node,
@@ -377,7 +395,6 @@ limit because the kernel uses the remaining space for page cache. The
 kernel can reclaim those pages as needed, so memory alerts should track
 anonymous memory use.
 
-The 30B MoE model needs roughly 10 GB of system RAM for its expert blocks.
-That leaves too little room for the default 8 GiB prompt cache under the
-12 GiB container limit. Before deploying the model, lower the prompt cache
-limit or raise the container's memory limit.
+With the prompt cache full, Ollama's two processes used about 8.7 GiB of
+anonymous memory in total. That leaves enough room under the 12 GiB
+container limit for models that fit entirely in VRAM.

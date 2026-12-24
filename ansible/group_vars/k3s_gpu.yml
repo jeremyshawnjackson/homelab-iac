@@ -17,9 +17,8 @@ model_partlabel: modellib
 model_library_path: /var/lib/models
 
 # One directory per consumer, each exported as its own PersistentVolume.
-# vLLM and llama.cpp share the Hugging Face cache; Ollama keeps its own blob
-# store, because it distributes models through its own registry rather than
-# from Hugging Face.
+# vLLM reads the Hugging Face cache; Ollama keeps its own blob store, because
+# it distributes models through its own registry rather than from Hugging Face.
 model_library_dirs:
   - ollama
   - huggingface
